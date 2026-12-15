@@ -364,9 +364,12 @@ function parseFormula(str) {
           const natural = naturalGroupValences(sub, groupValence);
           const totalInner = sub.reduce((s, a) => s + repCount(a.count), 0);
           const perUnitValence = totalInner ? groupValence / totalInner : 0;
+          // A charge spread evenly over different elements isn't a real
+          // valence for any of them (see boundedCandidates).
+          const evenSplit = !natural && new Set(sub.map((a) => a.symbol)).size > 1;
           for (const a of sub) {
             const explicitValence = natural ? natural.get(a.symbol) : perUnitValence;
-            atoms.push({ ...a, explicitValence, count: mulCount(a.count, count) });
+            atoms.push({ ...a, explicitValence, evenSplit: evenSplit || a.evenSplit, count: mulCount(a.count, count) });
           }
         } else {
           for (const a of sub) atoms.push({ ...a, count: mulCount(a.count, count) });
@@ -599,14 +602,15 @@ function resolveAmbiguousValences(atoms, valenceBounds) {
   const groupBySymbol = new Map();
   let fixedCharge = 0;
   for (const a of atoms) {
-    if (!a.ambiguousValences) {
+    const ambiguous = a.ambiguousValences || learnedOnlyValences(a, valenceBounds);
+    if (!ambiguous) {
       fixedCharge += (a.valence || 0) * a.count;
       continue;
     }
     let g = groupBySymbol.get(a.symbol);
     if (!g) {
       const candidates =
-        givenBySymbol.get(a.symbol) || boundedCandidates(a.symbol, a.ambiguousValences, valenceBounds);
+        givenBySymbol.get(a.symbol) || boundedCandidates(a.symbol, ambiguous, valenceBounds);
       g = { symbol: a.symbol, count: 0, candidates };
       groupBySymbol.set(a.symbol, g);
       groups.push(g);
@@ -631,10 +635,24 @@ function resolveAmbiguousValences(atoms, valenceBounds) {
 
   const chosenBySymbol = new Map(groups.map((g, i) => [g.symbol, best.choice[i]]));
   return atoms.map((a) =>
-    a.ambiguousValences
+    chosenBySymbol.has(a.symbol) && (a.explicitValence === null || a.explicitValence === undefined)
       ? { ...a, valence: chosenBySymbol.get(a.symbol), ambiguousValences: undefined }
       : a
   );
+}
+
+// A bare atom of an element with a single listed valence is still open to
+// the ideal formula's group valence when the ideal never gives it that one:
+// whewellite's ideal Ca(C_2_)^6+^O_4_(H_2_O) has C+3, so a citation's plain
+// CaC_2_O_4_·H_2_O is offered C+3 as well as C+4 (see boundedCandidates).
+// Returns the element's own list, or null when there's nothing to choose.
+function learnedOnlyValences(atom, valenceBounds) {
+  if (!valenceBounds || atom.explicitValence !== null && atom.explicitValence !== undefined) return null;
+  const own = ELEMENTS[atom.symbol]?.valences;
+  if (!own || own.length !== 1) return null;
+  const bounds = valenceBounds[atom.symbol];
+  if (!bounds || own[0] >= bounds.min && own[0] <= bounds.max) return null;
+  return own;
 }
 
 //
@@ -646,7 +664,8 @@ function resolveAmbiguousValences(atoms, valenceBounds) {
 // have at all, but that can be an anion (As standing in for S in a pyrite),
 // is offered the ideal's group valences as well, after its own, so it can
 // sit on the group's site. They go last, so a tie keeps the element's usual
-// valence.
+// valence. A bonded cation group works the same way: whewellite's
+// (C_2_)^6+^ gives C+3, where the element table only has C+4.
 function boundedCandidates(symbol, candidates, valenceBounds) {
   if (!valenceBounds) return candidates;
   const bounds = valenceBounds[symbol];
@@ -656,10 +675,18 @@ function boundedCandidates(symbol, candidates, valenceBounds) {
     return [...candidates, ...groupValues.filter((v) => !candidates.includes(v))];
   }
   const inRange = candidates.filter((v) => v >= bounds.min && v <= bounds.max);
-  // Only an anion's group valence is learned: a charge spread evenly over a
+  // A group valence is learned only with a sign the element can take
+  // (S-1 in (S_2_)^2-^, C+3 in (C_2_)^6+^): a charge spread evenly over a
   // whole group (Mn-0.2 in Bahariyaite's (MnO_4_)^1-^) isn't a real valence.
-  const canBeAnion = candidates.some((v) => v < 0);
-  const learned = canBeAnion ? (bounds.values || []).filter((v) => v < 0 && !candidates.includes(v)) : [];
+  // A positive one also has to come from a group that isn't such an even
+  // split over different elements (N, C and H at +1/17 each in
+  // tsaregorodtsevite's (N(CH_3_)_4_)^1+^).
+  const learned = (bounds.values || []).filter(
+    (v) =>
+      !candidates.includes(v) &&
+      candidates.some((c) => Math.sign(c) === Math.sign(v)) &&
+      (v < 0 || !(bounds.evenSplit || []).includes(v))
+  );
   // With none of its own valences in range, the learned one goes first (a tie
   // follows the ideal) but its own stay available, so a formula that only
   // balances the usual way still can.
@@ -703,7 +730,9 @@ function withOxyanionCenters(formulaStr, valenceBounds) {
 // (both end-member columns, for a range formula) as { [symbol]: { min, max } }
 // — meant to be taken from a mineral's ideal formula and handed to
 // analyze()'s valenceBounds option for its empirical citation formulas.
-// Each entry also lists the exact valences seen (`values`), and the
+// Each entry also lists the exact valences seen (`values`), those that came
+// from a group charge spread evenly over different elements (`evenSplit`),
+// and the
 // GROUP_VALENCES key collects the ideal's group valences — see
 // boundedCandidates.
 export function valenceBoundsOf(results) {
@@ -720,6 +749,11 @@ export function valenceBoundsOf(results) {
           b.min = Math.min(b.min, a.valence);
           b.max = Math.max(b.max, a.valence);
           if (!b.values.includes(a.valence)) b.values.push(a.valence);
+        }
+        if (a.evenSplit) {
+          const b2 = bounds[a.symbol];
+          if (!b2.evenSplit) b2.evenSplit = [];
+          if (!b2.evenSplit.includes(a.valence)) b2.evenSplit.push(a.valence);
         }
         const own = ELEMENTS[a.symbol]?.valences;
         if (a.valence < 0 && own && own.some((v) => v < 0) && !own.includes(a.valence)) groupValues.add(a.valence);
