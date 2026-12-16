@@ -40,19 +40,22 @@ function getQueryParam(key) {
   return null;
 }
 
-export default function LandingPage({ onEdit }) {
+export default function LandingPage({ onEdit, onSearch }) {
   // Links are either ?mineral=…&formula=…&ID=… (ID is the cellparams key
   // for the citations) or ?UUID=… alone, an ODR record (AMCSD, RRUFF sample
   // or IMA mineral, see RECORD_READERS in mineralDataSources.js) that gives both
-  // formulas. The first wins when both are present.
-  const [urlName, urlFormula, urlMineralId, lookupUuid] = useMemo(() => {
+  // formulas. The first wins when both are present. With the first,
+  // &compare=… (the chemistry search's "Compare with yours" link) shows a
+  // formula of the visitor's own next to the ideal one, in place of the
+  // mineral's citations.
+  const [urlName, urlFormula, urlMineralId, lookupUuid, compareFormula] = useMemo(() => {
     const mineral = getQueryParam("mineral");
     const formula = getQueryParam("formula");
     const id = getQueryParam("ID");
-    if (mineral && formula) return [mineral, formula, id, null];
+    if (mineral && formula) return [mineral, formula, id, null, getQueryParam("compare")];
     const uuid = getQueryParam("UUID");
-    if (uuid) return [null, null, null, uuid];
-    return [...EXAMPLES[0].split("\t"), null, null];
+    if (uuid) return [null, null, null, uuid, null];
+    return [...EXAMPLES[0].split("\t"), null, null, null];
   }, []);
 
   // `undefined` = not resolved yet, as with `fetched` below.
@@ -151,12 +154,15 @@ export default function LandingPage({ onEdit }) {
   };
 
   // A ?UUID= link's citations come from its record.
+  // A compared formula is read as is, like a measured analysis: scaled to
+  // the ideal formula's size, but no H or other element added.
   const citations = useMemo(() => {
+    if (compareFormula) return [{ formula: compareFormula, cell: null, citation: "Your formula", readAsIs: true }];
     if (!lookupUuid) return fetched?.citations || [];
     const list = lookup?.citations || [];
     if (!amcDivisor) return list;
     return list.map((c) => (c.amcScale ? c.amcScale.withDivisor(amcDivisor) || c : c));
-  }, [lookupUuid, lookup, fetched, amcDivisor]);
+  }, [lookupUuid, lookup, fetched, amcDivisor, compareFormula]);
   // Waits for the ?UUID= lookup, since the ideal formula guides how
   // citations are read.
   // citationErrors: the citations whose formula couldn't be read, reported
@@ -186,8 +192,12 @@ export default function LandingPage({ onEdit }) {
       seen.add(key);
       return true;
     });
-    return { rows: built.rows, errors };
-  }, [builtRows]);
+    // A compared formula (the chemistry search's) is the visitor's own, not
+    // a citation of this mineral, so it isn't flagged for the elements of
+    // the ideal formula it doesn't have.
+    const rows = compareFormula ? built.rows.map((r) => ({ ...r, missingElements: [] })) : built.rows;
+    return { rows, errors };
+  }, [builtRows, compareFormula]);
   const isLoadingCitations = Boolean(mineralId) && fetched === undefined && !fetchError;
 
   // Ideal formula column(s) first, citation columns after. Never deduped
@@ -207,7 +217,9 @@ export default function LandingPage({ onEdit }) {
   // that one sample's results, so its column stays even when it's identical
   // to the ideal formula. `null` = the user hasn't touched the checkbox yet.
   const [showMatchingOverride, setShowMatchingWeights] = useState(null);
-  const showMatchingWeights = showMatchingOverride ?? Boolean(lookupUuid && lookup?.showsMatchingColumns);
+  // A compared formula's column stays too, even when it matches the ideal.
+  const showMatchingWeights =
+    showMatchingOverride ?? Boolean(compareFormula || (lookupUuid && lookup?.showsMatchingColumns));
   // Checked shows every citation, even ones whose weights match each other.
   // Unchecked first collapses duplicate citations to the oldest one (see
   // dedupeCitationRows, which prefers a citation with AMC label valences),
@@ -416,7 +428,23 @@ export default function LandingPage({ onEdit }) {
         )}
 
         {formulaInput !== null && (
-        <div style={{ marginTop: 28, display: "flex", justifyContent: "flex-end", gap: 12 }}>
+        <div style={{ marginTop: 28, display: "flex", justifyContent: "flex-end", alignItems: "center", gap: 12 }}>
+          <button
+            type="button"
+            onClick={onSearch}
+            style={{
+              background: "none",
+              border: "none",
+              padding: 0,
+              color: COLORS.accent,
+              textDecoration: "underline",
+              fontSize: 14,
+              fontWeight: 600,
+              cursor: "pointer",
+            }}
+          >
+            Search by Chemistry
+          </button>
           <button
             // From a detail view, start the custom formula off the formula
             // being viewed (e.g. a citation's empirical one), not the ideal
