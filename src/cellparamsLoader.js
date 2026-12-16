@@ -127,11 +127,13 @@ export async function loadCitationsForMineral(mineralId) {
 }
 
 // Every record in both scripts, as parseRecord's fields plus `mineralId`
-// (the outer hash key) — what the metrics page counts over.
+// (the outer hash key) and `recordUuid` (the inner one, the dataset's ODR
+// record, which the calculator opens with ?UUID=) — what the metrics page
+// counts over and the chemistry search searches.
 export async function loadAllCellparamsRecords() {
   await ensureCellparamsLoaded();
   return Object.entries(window.cellparams || {}).flatMap(([mineralId, group]) =>
-    Object.values(group).map((raw) => ({ mineralId, ...parseRecord(raw) }))
+    Object.entries(group).map(([recordUuid, raw]) => ({ mineralId, recordUuid, ...parseRecord(raw) }))
   );
 }
 
