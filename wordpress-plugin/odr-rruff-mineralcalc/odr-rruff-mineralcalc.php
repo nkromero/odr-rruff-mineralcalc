@@ -2,7 +2,7 @@
 /**
  * Plugin Name: ODR RRUFF Mineral Calculator
  * Description: A plugin that gives a way to break down a mineral's valence formula into its elemental mass percentages, formula mass, and net charge
- * Version: 1.3.20
+ * Version: 1.3.21
  */
 
 if (!defined('ABSPATH')) {
