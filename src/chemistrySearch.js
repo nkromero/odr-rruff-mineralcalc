@@ -261,3 +261,123 @@ function renormalized(vector, ignore) {
   for (const [symbol, x] of vector) if (!ignore.has(symbol)) out.set(symbol, x / total);
   return out;
 }
+
+// ---------------------------------------------------------------------------
+// Search by element weight percent: the same least squares, on each
+// element's share of the mass instead of its share of the atoms.
+// ---------------------------------------------------------------------------
+
+// "Na 39.34, Cl 60.66" (also "Na: 39.34; Cl=60.66 %", or a column pasted from
+// a spreadsheet) → { weights: Map(symbol → wt %), total } or { error }.
+export function parseWeightPercents(text) {
+  const weights = new Map();
+  const pair = /([A-Za-z]+)\s*[:=]?\s*(\d+(?:\.\d*)?|\.\d+)\s*%?/g;
+  let rest = text;
+  for (const [whole, symbol, amount] of text.matchAll(pair)) {
+    if (!ELEMENTS[symbol]) return { error: `Not an element symbol: ${symbol}` };
+    if (weights.has(symbol)) return { error: `${symbol} is entered twice` };
+    weights.set(symbol, Number(amount));
+    rest = rest.replace(whole, " ");
+  }
+  const leftover = rest.replace(/[\s,;|]+/g, "");
+  if (leftover) return { error: `Couldn't read "${leftover.slice(0, 20)}": enter an element symbol and its weight %, like Na 39.34, Cl 60.66` };
+  if (!weights.size) return { error: "No weight percents" };
+  let total = 0;
+  for (const x of weights.values()) total += x;
+  if (!(total > 0)) return { error: "The weight percents add up to 0" };
+  return { weights, total };
+}
+
+// An atom-fraction vector as a weight-fraction vector (each element's atoms ×
+// its atomic mass, over the total mass), or null when an element has no mass
+// in the element table.
+export function weightVector(atomVector) {
+  const out = new Map();
+  let total = 0;
+  for (const [symbol, x] of atomVector) {
+    const weight = ELEMENTS[symbol]?.weight;
+    if (!(weight > 0)) return null;
+    out.set(symbol, x * weight);
+    total += x * weight;
+  }
+  if (!(total > 0)) return null;
+  for (const [symbol, w] of out) out.set(symbol, w / total);
+  return out;
+}
+
+// Weight percents as a formula, in atom % (each element's weight % over its
+// atomic mass): for opening the analysis in the calculator, which scales it
+// to the formula it's compared with.
+export function weightsToFormula(weightFractions) {
+  const atoms = [...weightFractions].map(([symbol, w]) => [symbol, w / ELEMENTS[symbol].weight]);
+  const total = atoms.reduce((sum, [, n]) => sum + n, 0);
+  return atoms.map(([symbol, n]) => `${symbol}_${Number(((100 * n) / total).toFixed(3))}_`).join("");
+}
+
+// What the typed weight percents don't add up to: elements that weren't
+// entered, in any mix. Each dataset is compared element by element for the
+// typed elements, and as one "Other" share for the rest of its elements, so
+// Na 40, Cl 40 matches a dataset with Na 40, Cl 40 and 20 % of anything
+// else. An element entered as 0 is known to be absent and counts on its own.
+export const OTHER = "Other";
+
+// The index's datasets closest to the typed weight percents, best first,
+// like searchByFormula: { query: { vector, total, other, formula }, matches }
+// or { error }. Both vectors are the typed elements plus OTHER. A total over
+// 100 % is rescaled to 100 %. With rescale, any total is rescaled to 100 %
+// and there is no Other: each element not entered counts as 0 on its own. `ignore`'s elements are left out of both sides
+// and the rest rescaled (an analysis's unknown share stays unknown). misfit
+// is in weight percent.
+export function searchByWeights(index, text, { ignore = new Set(), types, onePerMineral = false, rescale = false, limit = 50 } = {}) {
+  const parsed = parseWeightPercents(text);
+  if (parsed.error) return { error: parsed.error };
+  const scale = rescale ? parsed.total : Math.max(parsed.total, 100);
+  let ignoredShare = 0;
+  const kept = new Map();
+  for (const [symbol, x] of parsed.weights) {
+    if (ignore.has(symbol)) ignoredShare += x / scale;
+    else kept.set(symbol, x / scale);
+  }
+  const base = 1 - ignoredShare;
+  if (!kept.size || !(base > 1e-9)) return { error: "No elements left to compare" };
+  const vector = new Map([...kept].map(([symbol, x]) => [symbol, x / base]));
+  const other = rescale ? 0 : Math.max(0, 1 - [...vector.values()].reduce((a, b) => a + b, 0));
+  if (rescale) {
+    const total = [...vector.values()].reduce((a, b) => a + b, 0);
+    if (!(total > 0)) return { error: "No elements left to compare" };
+    for (const [symbol, x] of vector) vector.set(symbol, x / total);
+  } else vector.set(OTHER, other);
+  const known = new Map([...vector].filter(([symbol, x]) => symbol !== OTHER && x > 0));
+  const query = { vector, total: parsed.total, other, formula: known.size ? weightsToFormula(known) : "" };
+  const scored = [];
+  for (const entry of index.entries) {
+    if (types && !types.has(entry.type)) continue;
+    const atoms = ignore.size ? renormalized(entry.vector, ignore) : entry.vector;
+    const weights = atoms && weightVector(atoms);
+    if (!weights) continue;
+    if (rescale) {
+      scored.push({ entry, vector: weights, sq: squaredMisfit(vector, weights) });
+      continue;
+    }
+    const lumped = new Map();
+    let rest = 0;
+    for (const [symbol, w] of weights) {
+      if (vector.has(symbol)) lumped.set(symbol, w);
+      else rest += w;
+    }
+    lumped.set(OTHER, rest);
+    scored.push({ entry, vector: lumped, sq: squaredMisfit(vector, lumped) });
+  }
+  scored.sort((a, b) => a.sq - b.sq);
+  const matches = [];
+  const seenMinerals = new Set();
+  for (const { entry, vector: lumped, sq } of scored) {
+    if (onePerMineral) {
+      if (seenMinerals.has(entry.mineralId)) continue;
+      seenMinerals.add(entry.mineralId);
+    }
+    matches.push({ ...entry, vector: lumped, misfit: 100 * Math.sqrt(sq) });
+    if (matches.length >= limit) break;
+  }
+  return { query, matches };
+}

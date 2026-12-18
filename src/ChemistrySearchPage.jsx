@@ -1,17 +1,46 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { COLORS, tdStyle, backButtonStyle, renderFormula, renderMineralName } from "./shared.jsx";
 import { loadAllCellparamsRecords, loadImaMineralList } from "./cellparamsLoader.js";
-import { buildSearchIndex, searchByFormula, toAppSyntax, DATASET_TYPES } from "./chemistrySearch.js";
+import { buildSearchIndex, searchByFormula, searchByWeights, toAppSyntax, DATASET_TYPES } from "./chemistrySearch.js";
 
 // Reverse chemistry search, opened from the calculator's "Search by
 // Chemistry" link as a view of its own (like Custom Formula, no new page or
-// URL): type a formula, get the datasets
-// whose chemistry is closest to it by least squares on the atom-fraction
-// vector (see chemistrySearch.js). The datasets are RRUFF's cellparams
+// URL): type a formula or element weight percents, get the datasets whose
+// chemistry is closest by least squares on the atom-fraction or
+// weight-fraction vector (see chemistrySearch.js). The datasets are RRUFF's cellparams
 // records, the same ones the metrics page counts; each result opens in the
 // calculator with ?UUID=.
 
 const RESULT_LIMIT = 50;
+
+// The two kinds of search, with what the page says for each.
+const MODES = {
+  formula: {
+    label: "Formula",
+    unit: "atom %",
+    search: searchByFormula,
+    placeholder: "Chemical formula, e.g. NaPb2(CO3)2(OH)",
+    intro: (
+      <>
+        Enter a formula, e.g. <code>NaPb2(CO3)2(OH)</code> or <code>Na.96Ca.04Pb1.98(CO3)2(OH)</code>, to find the datasets with the
+        closest chemistry. Lower misfit means a closer match.
+      </>
+    ),
+  },
+  weights: {
+    label: "Element weight %",
+    unit: "weight %",
+    search: searchByWeights,
+    placeholder: "Element weight %, e.g. Na 4.00, Pb 72.14, C 4.18, O 19.50, H 0.18",
+    intro: (
+      <>
+        Enter each element's weight %, e.g. <code>Na 4.00, Pb 72.14, C 4.18, O 19.50, H 0.18</code>, to find the datasets with the
+        closest chemistry. If they add up to less than 100%, the rest is taken as elements you didn't enter, in any mix; enter 0 for an
+        element that isn't there. To scale them up to 100% instead, check Rescale to 100%. Lower misfit means a closer match.
+      </>
+    ),
+  },
+};
 
 // The index is built once per page load and kept for later searches.
 // Along with it, each IMA mineral's ideal (valence) formula by mineral ID,
@@ -36,13 +65,14 @@ const pct = (x) => (100 * x).toFixed(2);
 // "Ca 10.00 · Mg 10.00 · Si 20.00 · O 60.00", largest first.
 function VectorText({ vector }) {
   return [...vector]
+    .filter(([symbol, x]) => symbol !== "Other" || x >= 0.00005)
     .sort((a, b) => b[1] - a[1])
     .map(([symbol, x]) => `${symbol} ${pct(x)}`)
     .join(" · ");
 }
 
 // The elements that differ most between the dataset and the query, in atom
-// percent: "+2.10 Fe · −2.05 Mg" (dataset minus query).
+// or weight percent: "+2.10 Fe · −2.05 Mg" (dataset minus query).
 function largestDifferences(query, vector, count = 3) {
   const symbols = new Set([...query.keys(), ...vector.keys()]);
   return [...symbols]
@@ -73,16 +103,19 @@ const th = { ...tdStyle, textAlign: "left", fontFamily: "inherit", fontWeight: 6
 const td = { ...tdStyle, textAlign: "left", verticalAlign: "top" };
 const checkboxLabel = { display: "inline-flex", alignItems: "center", gap: 6, fontSize: 13.5, cursor: "pointer" };
 
-export default function ChemistrySearchPage({ onBack, initialFormula = "" }) {
+export default function ChemistrySearchPage({ onBack }) {
   const [index, setIndex] = useState(null);
   const [status, setStatus] = useState("Loading RRUFF data…");
   const [loadError, setLoadError] = useState(null);
 
-  const [formula, setFormula] = useState(initialFormula);
-  const [submitted, setSubmitted] = useState(initialFormula);
+  const [mode, setMode] = useState("formula");
+  // What's typed in each mode's box, and the search last run: { mode, text }.
+  const [typed, setTyped] = useState({ formula: "", weights: "" });
+  const [submitted, setSubmitted] = useState(null);
   const [ignoreH, setIgnoreH] = useState(true);
   const [types, setTypes] = useState(() => new Set(Object.keys(DATASET_TYPES)));
   const [onePerMineral, setOnePerMineral] = useState(false);
+  const [rescale, setRescale] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -97,18 +130,25 @@ export default function ChemistrySearchPage({ onBack, initialFormula = "" }) {
   }, []);
 
   const result = useMemo(() => {
-    if (!index || !submitted.trim()) return null;
-    return searchByFormula(index, submitted, {
+    if (!index || !submitted?.text.trim()) return null;
+    return MODES[submitted.mode].search(index, submitted.text, {
       ignore: new Set(ignoreH ? ["H"] : []),
       types,
       onePerMineral,
+      rescale,
       limit: RESULT_LIMIT,
     });
-  }, [index, submitted, ignoreH, types, onePerMineral]);
+  }, [index, submitted, ignoreH, types, onePerMineral, rescale]);
 
   const submit = (e) => {
     e.preventDefault();
-    setSubmitted(formula);
+    setSubmitted({ mode, text: typed[mode] });
+  };
+
+  // Switching modes shows that mode's last search, if any.
+  const switchMode = (next) => {
+    setMode(next);
+    setSubmitted(typed[next].trim() ? { mode: next, text: typed[next] } : null);
   };
 
   const toggleType = (type) =>
@@ -145,17 +185,37 @@ export default function ChemistrySearchPage({ onBack, initialFormula = "" }) {
           ← Calculator
         </button>
         <h1 style={{ fontSize: 24, fontWeight: 700, margin: "16px 0 6px" }}>Search by Chemistry</h1>
-        <p style={{ fontSize: 13.5, color: COLORS.textMid, margin: "0 0 16px", lineHeight: 1.5, maxWidth: 820 }}>
-          Enter a formula, e.g. <code>NaPb2(CO3)2(OH)</code> or <code>Na.96Ca.04Pb1.98(CO3)2(OH)</code>, to find the datasets with the
-          closest chemistry. Lower misfit means a closer match.
-        </p>
+        <div role="tablist" style={{ display: "flex", gap: 6, margin: "4px 0 12px" }}>
+          {Object.entries(MODES).map(([key, { label }]) => (
+            <button
+              key={key}
+              type="button"
+              role="tab"
+              aria-selected={mode === key}
+              onClick={() => switchMode(key)}
+              style={{
+                background: mode === key ? COLORS.accent : "transparent",
+                color: mode === key ? "#ffffff" : COLORS.accent,
+                border: `1px solid ${COLORS.accent}`,
+                borderRadius: 999,
+                padding: "5px 14px",
+                fontSize: 13.5,
+                fontWeight: 600,
+                cursor: "pointer",
+              }}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        <p style={{ fontSize: 13.5, color: COLORS.textMid, margin: "0 0 16px", lineHeight: 1.5, maxWidth: 820 }}>{MODES[mode].intro}</p>
 
         <form onSubmit={submit} style={{ display: "flex", flexWrap: "wrap", gap: 10, alignItems: "center" }}>
           <input
             type="text"
-            value={formula}
-            onChange={(e) => setFormula(e.target.value)}
-            placeholder="Chemical formula, e.g. NaPb2(CO3)2(OH)"
+            value={typed[mode]}
+            onChange={(e) => setTyped({ ...typed, [mode]: e.target.value })}
+            placeholder={MODES[mode].placeholder}
             spellCheck={false}
             style={{
               flex: "1 1 360px",
@@ -194,6 +254,12 @@ export default function ChemistrySearchPage({ onBack, initialFormula = "" }) {
               {label}
             </label>
           ))}
+          {mode === "weights" && (
+            <label style={checkboxLabel} title="Scale your weight percents to add up to 100%, for an analysis where every element was measured">
+              <input type="checkbox" checked={rescale} onChange={(e) => setRescale(e.target.checked)} />
+              Rescale to 100%
+            </label>
+          )}
           <label style={checkboxLabel}>
             <input type="checkbox" checked={onePerMineral} onChange={(e) => setOnePerMineral(e.target.checked)} />
             Best dataset per mineral only
@@ -211,9 +277,18 @@ export default function ChemistrySearchPage({ onBack, initialFormula = "" }) {
               {index.unreadable > 0 && ` (${index.unreadable.toLocaleString()} more have a formula the calculator can't read)`}.
             </div>
           ) : result.error ? (
-            <div style={{ color: COLORS.warn, fontSize: 14 }}>Couldn't read that formula: {result.error}</div>
+            <div style={{ color: COLORS.warn, fontSize: 14 }}>
+              Couldn't read that {submitted.mode === "formula" ? "formula" : "analysis"}: {result.error}
+            </div>
           ) : (
-            <Results result={result} calculatorHref={calculatorHref} idealById={index.idealById} typedFormula={submitted.trim()} />
+            <Results
+              result={result}
+              mode={submitted.mode}
+              rescaled={rescale}
+              calculatorHref={calculatorHref}
+              idealById={index.idealById}
+              typedFormula={submitted.mode === "formula" ? submitted.text.trim() : result.query.formula}
+            />
           )}
         </div>
       </div>
@@ -232,15 +307,25 @@ function compareHref(ideal, typedFormula) {
   return url.toString();
 }
 
-function Results({ result, calculatorHref, idealById, typedFormula }) {
+function Results({ result, mode, rescaled, calculatorHref, idealById, typedFormula }) {
   const { query, matches } = result;
+  const unit = MODES[mode].unit;
   return (
     <>
       <div style={{ fontSize: 13.5, marginBottom: 12, lineHeight: 1.5 }}>
-        <span style={{ color: COLORS.textMid }}>Your formula in atom %: </span>
+        <span style={{ color: COLORS.textMid }}>{mode === "formula" ? "Your formula" : "Your analysis"} in {unit}: </span>
         <span style={{ fontFamily: COLORS.mono }}>
           <VectorText vector={query.vector} />
         </span>
+        {mode === "weights" && (query.total > 100.005 || (rescaled && Math.abs(query.total - 100) >= 0.005)) && (
+          <span style={{ color: COLORS.textMid }}> (entered total {query.total.toFixed(2)}%, rescaled to 100%)</span>
+        )}
+        {mode === "weights" && query.other >= 0.00005 && (
+          <div style={{ color: COLORS.textMid, fontSize: 12.5 }}>
+            Other is the {pct(query.other)}% your numbers don't add up to: elements you didn't enter, compared with each dataset's
+            elements you didn't enter, added together.
+          </div>
+        )}
         {query.approximate && (
           <div style={{ color: COLORS.warn, fontSize: 12.5 }}>
             It has a range or shared site, so the middle of its two end-members is used.
@@ -255,13 +340,13 @@ function Results({ result, calculatorHref, idealById, typedFormula }) {
             <thead>
               <tr>
                 <th style={{ ...th, textAlign: "right" }}>#</th>
-                <th style={{ ...th, textAlign: "right" }} title="Square root of the summed squared differences, in atom %">
+                <th style={{ ...th, textAlign: "right" }} title={`Square root of the summed squared differences, in ${unit}`}>
                   Misfit
                 </th>
                 <th style={th}>Mineral</th>
                 <th style={th}>Ideal formula</th>
                 <th style={th}>Dataset formula</th>
-                <th style={th} title="Dataset minus your formula, in atom %">
+                <th style={th} title={`Dataset minus yours, in ${unit}`}>
                   Largest differences
                 </th>
                 <th style={th}>Dataset</th>
@@ -297,7 +382,7 @@ function Results({ result, calculatorHref, idealById, typedFormula }) {
                             href={compareHref(idealById.get(m.mineralId), typedFormula)}
                             target="_blank"
                             rel="noopener noreferrer"
-                            title="Open your formula next to this ideal formula in the calculator, in a new tab"
+                            title={`Open your ${mode === "formula" ? "formula" : "analysis, as a formula,"} next to this ideal formula in the calculator, in a new tab`}
                             style={{ color: COLORS.accent }}
                           >
                             Compare with yours
