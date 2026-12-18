@@ -7,6 +7,8 @@
 //      with what the search reads
 //   4. the ranking, filters and limit against a brute-force least squares
 //   5. each dataset finding itself, and known minerals finding themselves
+//   6. the element weight % search: reading the input, the maths, and the
+//      ranking against brute force
 // Usage: node scripts/test-chemistry-search.mjs [path-to-cellparams_data.js]
 // Exits 1 if any check fails.
 
@@ -23,7 +25,7 @@ const DATA = process.argv[2] || join(ROOT, "public/odr_rruff/uploads/IMA/cellpar
 async function loadAppModules() {
   const outfile = join(tmpdir(), `chemistry-search-test-${process.pid}.mjs`);
   await build({
-    stdin: { contents: `export * from "./src/chemistrySearch.js";`, resolveDir: ROOT, loader: "js" },
+    stdin: { contents: `export * from "./src/chemistrySearch.js"; export { ELEMENTS } from "./src/elements.js";`, resolveDir: ROOT, loader: "js" },
     bundle: true,
     platform: "node",
     format: "esm",
@@ -38,7 +40,19 @@ async function loadAppModules() {
   }
 }
 
-const { compositionVector, squaredMisfit, buildSearchIndex, searchByFormula, withoutNotes, toAppSyntax } = await loadAppModules();
+const {
+  compositionVector,
+  squaredMisfit,
+  buildSearchIndex,
+  searchByFormula,
+  withoutNotes,
+  toAppSyntax,
+  parseWeightPercents,
+  weightVector,
+  weightsToFormula,
+  searchByWeights,
+  ELEMENTS,
+} = await loadAppModules();
 
 // --- a small test harness ---------------------------------------------------
 let passed = 0;
@@ -451,6 +465,173 @@ section("5. Datasets and known minerals finding themselves");
   const t = Date.now();
   for (let k = 0; k < 10; k++) searchByFormula(index, "CaMgSi2O6", { ignore: H });
   console.log(`   one search: ${((Date.now() - t) / 10).toFixed(0)} ms`);
+}
+
+// --- 6. element weight % search --------------------------------------------
+section("6. Element weight % search");
+{
+  const H = new Set(["H"]);
+  const wt = (symbol) => ELEMENTS[symbol].weight;
+
+  // Reading the input.
+  const goodInputs = ["Na 39.34, Cl 60.66", "Na: 39.34; Cl=60.66 %", "Na\t39.34\nCl\t60.66", "Na39.34Cl60.66", "Na 39.34 | Cl 60.66"];
+  for (const text of goodInputs) {
+    const p = parseWeightPercents(text);
+    check(`reads ${JSON.stringify(text)}`, !p.error && p.weights.get("Na") === 39.34 && p.weights.get("Cl") === 60.66 && p.weights.size === 2, p.error);
+  }
+  for (const bad of ["", "Na", "Na 39 Cl", "Na 1 Na 2", "na 39", "Xx 3", "Na 0 Cl 0", "NaCl", "Na 39, Cl 60, oops"]) {
+    check(`error for ${JSON.stringify(bad)}`, Boolean(parseWeightPercents(bad).error));
+  }
+  check("total kept", near(parseWeightPercents("Na 39, Cl 60.5").total, 99.5));
+
+  // Maths: NaCl's weight vector, by hand.
+  const nacl = weightVector(compositionVector("NaCl").vector);
+  const naShare = wt("Na") / (wt("Na") + wt("Cl"));
+  check("NaCl weight vector", near(nacl.get("Na"), naShare) && near(nacl.get("Cl"), 1 - naShare), vecText(nacl));
+  const abellaite = weightVector(compositionVector("NaPb2(CO3)2(OH)").vector);
+  check("abellaite weight % as in the page's example", ["Na 4.00", "Pb 72.14", "C 4.18", "O 19.50", "H 0.18"].every((t) => {
+    const [symbol, x] = t.split(" ");
+    return (100 * abellaite.get(symbol)).toFixed(2) === x;
+  }), vecText(abellaite));
+  check("weight vector sums to 1", near([...abellaite.values()].reduce((a, b) => a + b, 0), 1));
+  check("unknown element has no weight vector", weightVector(new Map([["Zz", 1]])) === null);
+
+  // The formula made from weight % reads back as the same atom vector.
+  for (const f of ["NaCl", "CaMgSi2O6", "NaPb2(CO3)2(OH)", "Mg1.8Fe0.2SiO4"]) {
+    const atoms = compositionVector(f).vector;
+    const back = compositionVector(weightsToFormula(weightVector(atoms)));
+    check(`weights → formula → atoms: ${f}`, !back.error && sameVector(back.vector, atoms, 1e-4), back.error || vecText(back.vector));
+  }
+
+  const asText = (weights, scale = 1) => [...weights].map(([symbol, w]) => `${symbol} ${(100 * w * scale).toFixed(6)}`).join(", ");
+  const tiny = { entries: [{ type: "R", recordUuid: "nacl", mineralId: "m1", mineralName: "Halite", vector: compositionVector("NaCl").vector, alsoListedAs: [] }] };
+
+  // What the numbers don't add up to is "Other": the dataset's elements that
+  // weren't entered, added together. Over 100 % is rescaled to 100 %.
+  const naOnly = searchByWeights(tiny, `Na ${(100 * naShare).toFixed(6)}`);
+  check("an element left out goes into Other", near(naOnly.matches[0].misfit, 0, 1e-4) && near(naOnly.query.other, 1 - naShare, 1e-6), naOnly.matches[0].misfit);
+  const fortyForty = searchByWeights(tiny, "Na 40, Cl 40").matches[0];
+  const fortyByHand = 100 * Math.sqrt((0.4 - naShare) ** 2 + (0.4 - (1 - naShare)) ** 2 + 0.2 ** 2);
+  check("Na 40, Cl 40 vs halite by hand", near(fortyForty.misfit, fortyByHand, 1e-9), `${fortyForty.misfit} vs ${fortyByHand}`);
+  const under = searchByWeights(tiny, asText(nacl, 0.97));
+  check("total under 100%: the rest is Other", near(under.matches[0].misfit, 3 * Math.sqrt(1 + naShare ** 2 + (1 - naShare) ** 2), 1e-4) && near(under.query.total, 97, 1e-3), under.matches[0].misfit);
+  const over = searchByWeights(tiny, asText(nacl, 1.03));
+  check("total over 100%: rescaled", near(over.matches[0].misfit, 0, 1e-4) && over.query.other === 0, over.matches[0].misfit);
+  const withRest = { entries: ["NaClO", "NaClFe", "Na2Cl2FeMg"].map((f) => ({ type: "R", recordUuid: f, mineralId: f, mineralName: f, vector: compositionVector(f).vector, alsoListedAs: [] })) };
+  const naclo = weightVector(compositionVector("NaClO").vector);
+  const restQuery = `Na ${(100 * naclo.get("Na")).toFixed(6)}, Cl ${(100 * naclo.get("Cl")).toFixed(6)}`;
+  const restResult = searchByWeights(withRest, restQuery);
+  check("a dataset whose other elements fill the rest matches", restResult.matches[0].recordUuid === "NaClO" && near(restResult.matches[0].misfit, 0, 1e-4), restResult.matches.map((m) => `${m.recordUuid} ${m.misfit}`).join(", "));
+  const femg = weightVector(compositionVector("Na2Cl2FeMg").vector);
+  const lumpedMisfit = searchByWeights(withRest, "Na 30, Cl 50").matches.find((m) => m.recordUuid === "Na2Cl2FeMg").misfit;
+  const zerosMisfit = searchByWeights(withRest, "Na 30, Cl 50, Fe 0, Mg 0").matches.find((m) => m.recordUuid === "Na2Cl2FeMg").misfit;
+  const restShare = femg.get("Fe") + femg.get("Mg");
+  check("unentered elements are compared added together", near(lumpedMisfit, 100 * Math.sqrt((0.3 - femg.get("Na")) ** 2 + (0.5 - femg.get("Cl")) ** 2 + (0.2 - restShare) ** 2), 1e-9), lumpedMisfit);
+  check("an element entered as 0 counts on its own", near(zerosMisfit, 100 * Math.sqrt((0.3 - femg.get("Na")) ** 2 + (0.5 - femg.get("Cl")) ** 2 + femg.get("Fe") ** 2 + femg.get("Mg") ** 2 + 0.2 ** 2), 1e-9), zerosMisfit);
+
+  // Rescale to 100%: any total scaled to 100 %, no Other, each element not
+  // entered counts as 0 on its own.
+  const rescaledUnder = searchByWeights(tiny, asText(nacl, 0.8), { rescale: true });
+  check("rescale: total under 100% scaled up", near(rescaledUnder.matches[0].misfit, 0, 1e-4) && !rescaledUnder.query.vector.has("Other"), rescaledUnder.matches[0].misfit);
+  const rescaledForty = searchByWeights(tiny, "Na 40, Cl 40", { rescale: true }).matches[0];
+  check("rescale: Na 40, Cl 40 is Na 50, Cl 50", near(rescaledForty.misfit, 100 * Math.hypot(0.5 - naShare, 0.5 - (1 - naShare)), 1e-9), rescaledForty.misfit);
+  const rescaledSplit = searchByWeights(withRest, "Na 37.5, Cl 62.5", { rescale: true }).matches.find((m) => m.recordUuid === "Na2Cl2FeMg").misfit;
+  check("rescale: unentered elements count on their own", near(rescaledSplit, 100 * Math.sqrt((0.375 - femg.get("Na")) ** 2 + (0.625 - femg.get("Cl")) ** 2 + femg.get("Fe") ** 2 + femg.get("Mg") ** 2), 1e-9), rescaledSplit);
+  const rescaledH = searchByWeights(tiny, `${asText(nacl, 0.9)}, H 5`, { ignore: H, rescale: true });
+  check("rescale: typed H left out", near(rescaledH.matches[0].misfit, 0, 1e-4), rescaledH.matches[0].misfit);
+  const withH = searchByWeights(tiny, `${asText(nacl)}, H 5`, { ignore: H });
+  check("typed H left out", near(withH.matches[0].misfit, 0, 1e-4) && !withH.query.vector.has("H"), withH.matches[0].misfit);
+  check("nothing left is an error", Boolean(searchByWeights(tiny, "H 5", { ignore: H }).error));
+  const kcl = searchByWeights(tiny, asText(weightVector(compositionVector("(K.1Na.9)Cl").vector))).matches[0];
+  const k = weightVector(compositionVector("(K.1Na.9)Cl").vector);
+  const byHand = 100 * Math.sqrt((k.get("Na") - naShare) ** 2 + k.get("K") ** 2 + (k.get("Cl") - (1 - naShare)) ** 2);
+  check("(K.1Na.9)Cl vs NaCl misfit by hand", near(kcl.misfit, byHand, 1e-3), `${kcl.misfit} vs ${byHand}`);
+
+  // Ranking against brute force, with and without H, and the filters.
+  const usable = index.entries.filter((e) => weightVector(e.vector));
+  console.log(`   ${usable.length.toLocaleString()} of ${index.entries.length.toLocaleString()} datasets have a weight vector`);
+  check("almost every dataset has a weight vector", usable.length >= index.entries.length - 50, index.entries.length - usable.length);
+  // queryWeights: fractions adding up to at most 1; the rest is "other".
+  // With rescale, the kept fractions are scaled to 1 and each dataset
+  // element not entered counts on its own.
+  const brute = (queryWeights, ignore, types, rescale = false) => {
+    const ignored = [...queryWeights].filter(([s]) => ignore.has(s)).reduce((a, [, x]) => a + x, 0);
+    const q = new Map([...queryWeights].filter(([s]) => !ignore.has(s)).map(([s, x]) => [s, x / (1 - ignored)]));
+    const keptSum = [...q.values()].reduce((a, b) => a + b, 0);
+    if (rescale) for (const [s, x] of q) q.set(s, x / keptSum);
+    const qOther = rescale ? 0 : 1 - keptSum;
+    const out = [];
+    for (const e of index.entries) {
+      if (types && !types.has(e.type)) continue;
+      const kept = [...e.vector].filter(([s]) => !ignore.has(s));
+      const masses = kept.map(([s, x]) => [s, x * (ELEMENTS[s]?.weight ?? NaN)]);
+      const m = masses.reduce((a, [, x]) => a + x, 0);
+      if (!(m > 0)) continue;
+      const w = new Map(masses.map(([s, x]) => [s, x / m]));
+      let sq = 0;
+      let wOther = 0;
+      for (const [s, x] of w) if (!q.has(s)) rescale ? (sq += x * x) : (wOther += x);
+      for (const [s, x] of q) sq += (x - (w.get(s) || 0)) ** 2;
+      sq += (qOther - wOther) ** 2;
+      out.push([e.recordUuid, 100 * Math.sqrt(sq)]);
+    }
+    return out.sort((a, b) => a[1] - b[1]);
+  };
+  let agree = 0, selfFound = 0, selfTries = 0, tries = 0;
+  for (let i = 0; i < usable.length; i += Math.floor(usable.length / 150)) {
+    const e = usable[i];
+    const ignore = tries % 2 ? H : new Set();
+    const types = tries % 3 === 0 ? new Set(["R"]) : undefined;
+    tries++;
+    // Every third query leaves out its first element, which then is Other.
+    const queryWeights = weightVector(e.vector);
+    if (tries % 3 === 1 && queryWeights.size > 1) queryWeights.delete([...queryWeights.keys()][0]);
+    const rescale = tries % 5 === 0;
+    const result = searchByWeights(index, asText(queryWeights, rescale ? 0.9 : 1), { ignore, types, rescale, limit: 20 });
+    if (result.error) {
+      if (![...queryWeights.keys()].every((s) => ignore.has(s))) failures.push(`weight search error: ${result.error}`);
+      tries--;
+      continue;
+    }
+    const expected = brute(queryWeights, ignore, types, rescale).slice(0, 20);
+    if (result.matches.every((m, j) => near(m.misfit, expected[j][1], 1e-3))) agree++;
+    if (!types || types.has(e.type)) {
+      selfTries++;
+      if (result.matches[0].misfit < 1e-3) selfFound++;
+    }
+  }
+  check(`ranking agrees with brute force (${agree}/${tries})`, agree === tries);
+  check(`datasets find themselves at misfit 0 in weight % (${selfFound}/${selfTries})`, selfFound === selfTries);
+
+  const limited = searchByWeights(index, asText(abellaite), { ignore: H, limit: 7 });
+  check("limit", limited.matches.length === 7);
+  const best = searchByWeights(index, asText(abellaite), { ignore: H, onePerMineral: true, limit: 30 });
+  check("one per mineral", new Set(best.matches.map((m) => m.mineralId)).size === best.matches.length);
+  const amcsdOnly = searchByWeights(index, asText(abellaite), { ignore: H, types: new Set(["A"]), limit: 30 });
+  check("type filter", amcsdOnly.matches.every((m) => m.type === "A"));
+
+  // Known minerals, from the weight % of their ideal formula.
+  const known = [
+    ["NaCl", "Halite"],
+    ["SiO2", "Quartz"],
+    ["CaCO3", "Calcite"],
+    ["CaMgSi2O6", "Diopside"],
+    ["Mg2SiO4", "Forsterite"],
+    ["NaAlSi3O8", "Albite"],
+    ["CaSO4·2H2O", "Gypsum"],
+    ["FeS2", "Pyrite"],
+    ["Al2SiO5", "Kyanite"],
+    ["NaPb2(CO3)2(OH)", "Abellaite"],
+  ];
+  for (const [formula, mineral] of known) {
+    const query = asText(weightVector(compositionVector(formula).vector));
+    const result = searchByWeights(index, query, { ignore: H, onePerMineral: true, limit: 5 });
+    check(`${formula} by weight % has ${mineral} in the top 5`, result.matches.some((m) => m.mineralName === mineral), result.matches.map((m) => m.mineralName).join(", "));
+  }
+
+  const t = Date.now();
+  for (let i = 0; i < 10; i++) searchByWeights(index, asText(abellaite), { ignore: H });
+  console.log(`   one weight % search: ${((Date.now() - t) / 10).toFixed(0)} ms`);
 }
 
 // --- report -----------------------------------------------------------------
