@@ -1,7 +1,9 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { COLORS, tdStyle, backButtonStyle, renderFormula, renderMineralName } from "./shared.jsx";
 import { loadAllCellparamsRecords, loadImaMineralList } from "./cellparamsLoader.js";
-import { buildSearchIndex, searchByFormula, searchByWeights, toAppSyntax, DATASET_TYPES } from "./chemistrySearch.js";
+import { rruffSampleSearchUrl, cellParamSearchUrl, amcsdSearchUrl } from "./amcsd/searchLink.js";
+import { loadOdrRecord, getRecordField } from "./mineralDataSources.js";
+import { buildSearchIndex, searchByFormula, searchByWeights, fitToFormula, toAppSyntax, DATASET_TYPES } from "./chemistrySearch.js";
 
 // Reverse chemistry search, opened from the calculator's "Search by
 // Chemistry" link as a view of its own (like Custom Formula, no new page or
@@ -116,6 +118,7 @@ export default function ChemistrySearchPage({ onBack }) {
   const [types, setTypes] = useState(() => new Set(Object.keys(DATASET_TYPES)));
   const [onePerMineral, setOnePerMineral] = useState(false);
   const [rescale, setRescale] = useState(false);
+  const [onlyEntered, setOnlyEntered] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -136,9 +139,10 @@ export default function ChemistrySearchPage({ onBack }) {
       types,
       onePerMineral,
       rescale,
+      onlyEntered,
       limit: RESULT_LIMIT,
     });
-  }, [index, submitted, ignoreH, types, onePerMineral, rescale]);
+  }, [index, submitted, ignoreH, types, onePerMineral, rescale, onlyEntered]);
 
   const submit = (e) => {
     e.preventDefault();
@@ -264,6 +268,10 @@ export default function ChemistrySearchPage({ onBack }) {
             <input type="checkbox" checked={onePerMineral} onChange={(e) => setOnePerMineral(e.target.checked)} />
             Best dataset per mineral only
           </label>
+          <label style={checkboxLabel} title="Leave out datasets that have an element you didn't enter">
+            <input type="checkbox" checked={onlyEntered} onChange={(e) => setOnlyEntered(e.target.checked)} />
+            Only datasets with no elements I didn't enter
+          </label>
         </div>
 
         <div style={{ marginTop: 20 }}>
@@ -285,6 +293,7 @@ export default function ChemistrySearchPage({ onBack }) {
               result={result}
               mode={submitted.mode}
               rescaled={rescale}
+              ignore={new Set(ignoreH ? ["H"] : [])}
               calculatorHref={calculatorHref}
               idealById={index.idealById}
               typedFormula={submitted.mode === "formula" ? submitted.text.trim() : result.query.formula}
@@ -298,17 +307,85 @@ export default function ChemistrySearchPage({ onBack }) {
 
 // The calculator in a new tab, with the mineral's ideal formula and the typed
 // one side by side (LandingPage's &compare=).
-function compareHref(ideal, typedFormula) {
+// `formula` is the search's chemistry as this mineral's formula (see
+// fitToFormula); `total`, for weight percents, what they added up to.
+function compareHref(ideal, formula, total) {
   const url = new URL(window.location.href);
   url.search =
     `?mineral=${encodeURIComponent(ideal.mineralName)}` +
     `&formula=${encodeURIComponent(ideal.valenceFormula)}` +
-    `&compare=${encodeURIComponent(typedFormula)}`;
+    `&compare=${encodeURIComponent(formula)}` +
+    (total != null && Math.abs(total - 100) >= 0.005 ? `&total=${Number(total.toFixed(2))}` : "");
   return url.toString();
 }
 
-function Results({ result, mode, rescaled, calculatorHref, idealById, typedFormula }) {
+// AMCSD codes already looked up, by record UUID.
+const amcsdCodes = new Map();
+
+// A dataset's record on the site, in a new tab, as the calculator's citations
+// link theirs: a RRUFF sample's RRUFF Samples search, a journal record's
+// Chemistry & Cell Parameters search, and an AMCSD record's AMCSD search. The
+// search data has no AMCSD code, so that one is read from the ODR record on
+// click (the tab opens first so it isn't blocked as a popup).
+function DatasetLink({ m }) {
+  const [error, setError] = useState(null);
+  const [code, setCode] = useState(() => amcsdCodes.get(m.recordUuid) || null);
+  const label = datasetLabel(m);
+  const href =
+    m.type === "R" && m.rruffId
+      ? rruffSampleSearchUrl(m.rruffId)
+      : m.type === "J" && m.cellParamId
+        ? cellParamSearchUrl(m.cellParamId)
+        : m.type === "A" && code
+          ? amcsdSearchUrl(code)
+          : null;
+  const title = {
+    R: "Open this RRUFF sample in a new tab",
+    J: "Open this record in the RRUFF Chemistry & Cell Parameters search, in a new tab",
+    A: "Open this record in the AMCSD search, in a new tab",
+  }[m.type];
+  const openAmcsd = async (e) => {
+    e.preventDefault();
+    setError(null);
+    const tab = window.open("", "_blank");
+    try {
+      const record = await loadOdrRecord(m.recordUuid);
+      const found = getRecordField(record, "database_code_amcsd")?.trim();
+      if (!found) throw new Error("The record has no AMCSD code.");
+      amcsdCodes.set(m.recordUuid, found);
+      setCode(found);
+      if (tab) {
+        tab.opener = null;
+        tab.location.href = new URL(amcsdSearchUrl(found), window.location.origin).toString();
+      }
+    } catch (err) {
+      tab?.close();
+      setError(err.message || String(err));
+    }
+  };
+  if (!href && !(m.type === "A" && m.recordUuid)) return label;
+  return (
+    <>
+      <a
+        href={href || "#"}
+        onClick={href ? undefined : openAmcsd}
+        target="_blank"
+        rel="noopener noreferrer"
+        title={title}
+        style={{ color: COLORS.accent }}
+      >
+        {label}
+      </a>
+      {error && <div style={{ fontSize: 11.5, color: COLORS.warn }}>Couldn't open it: {error}</div>}
+    </>
+  );
+}
+
+function Results({ result, mode, rescaled, ignore, calculatorHref, idealById, typedFormula }) {
   const { query, matches } = result;
+  // The search's chemistry as each match's formula: the IMA ideal formula,
+  // or the dataset's own when it isn't an IMA mineral.
+  const fitted = (m) => fitToFormula(query.atoms, idealById.get(m.mineralId)?.valenceFormula || m.formula, ignore);
   const unit = MODES[mode].unit;
   return (
     <>
@@ -346,17 +423,27 @@ function Results({ result, mode, rescaled, calculatorHref, idealById, typedFormu
                 <th style={th}>Mineral</th>
                 <th style={th}>Ideal formula</th>
                 <th style={th}>Dataset formula</th>
-                <th style={th} title={`Dataset minus yours, in ${unit}`}>
-                  Largest differences
+                <th
+                  style={th}
+                  title="Your chemistry written as this mineral's formula: scaled so its atoms add up to the formula's atoms of the same elements, with any other element next to the one it most likely substitutes for"
+                >
+                  {mode === "formula" ? "Yours" : "Your analysis"} as this formula
                 </th>
                 <th style={th}>Dataset</th>
               </tr>
             </thead>
             <tbody>
-              {matches.map((m, i) => (
+              {matches.map((m, i) => {
+                const fit = fitted(m);
+                return (
                 <tr key={m.recordUuid}>
                   <td style={{ ...td, textAlign: "right", color: COLORS.textDim }}>{i + 1}</td>
-                  <td style={{ ...td, textAlign: "right", fontWeight: 600 }}>{m.misfit.toFixed(2)}</td>
+                  <td
+                    style={{ ...td, textAlign: "right", fontWeight: 600 }}
+                    title={`Largest differences, dataset minus yours, in ${unit}: ${largestDifferences(query.vector, m.vector)}`}
+                  >
+                    {m.misfit.toFixed(2)}
+                  </td>
                   <td style={{ ...td, fontFamily: "inherit" }}>
                     <a href={calculatorHref(m)} target="_blank" rel="noopener noreferrer" style={{ color: COLORS.accent }}>
                       {renderMineralName(m.mineralName)}
@@ -379,7 +466,11 @@ function Results({ result, mode, rescaled, calculatorHref, idealById, typedFormu
                         {renderFormula(idealById.get(m.mineralId).valenceFormula)}
                         <div style={{ marginTop: 4, fontFamily: "inherit", fontSize: 12.5 }}>
                           <a
-                            href={compareHref(idealById.get(m.mineralId), typedFormula)}
+                            href={compareHref(
+                              idealById.get(m.mineralId),
+                              fit?.formula || typedFormula,
+                              mode === "weights" && !rescaled ? query.total : null
+                            )}
                             target="_blank"
                             rel="noopener noreferrer"
                             title={`Open your ${mode === "formula" ? "formula" : "analysis, as a formula,"} next to this ideal formula in the calculator, in a new tab`}
@@ -399,13 +490,32 @@ function Results({ result, mode, rescaled, calculatorHref, idealById, typedFormu
                       <div style={{ fontSize: 11.5, color: COLORS.warn, fontFamily: "inherit" }}>range or shared site: middle used</div>
                     )}
                   </td>
-                  <td style={{ ...td, fontSize: 12.5, whiteSpace: "nowrap" }}>{largestDifferences(query.vector, m.vector)}</td>
+                  <td style={{ ...td, overflowWrap: "anywhere", minWidth: 200 }}>
+                    {fit ? (
+                      <>
+                        {renderFormula(fit.formula)}
+                        <div style={{ fontSize: 11.5, color: COLORS.textMid, fontFamily: "inherit" }}>
+                          {Number(fit.total.toFixed(3))} atoms, as the formula's {fit.shared.join(", ")}
+                        </div>
+                      </>
+                    ) : (
+                      <span style={{ color: COLORS.textDim, fontFamily: "inherit", fontSize: 12.5 }}>no elements in common</span>
+                    )}
+                    {m.notEntered.length > 0 && (
+                      <div style={{ fontSize: 11.5, color: COLORS.warn, fontFamily: "inherit" }} title="This dataset has elements you didn't enter">
+                        Has {m.notEntered.join(", ")}, not entered
+                      </div>
+                    )}
+                  </td>
                   <td style={{ ...td, fontFamily: "inherit", fontSize: 12.5, color: COLORS.textMid }}>
-                    <div style={{ color: COLORS.text }}>{datasetLabel(m)}</div>
+                    <div style={{ color: COLORS.text }}>
+                      <DatasetLink m={m} />
+                    </div>
                     {m.type !== "R" && m.reference}
                   </td>
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
           </table>
         </div>

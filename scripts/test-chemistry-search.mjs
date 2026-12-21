@@ -9,6 +9,8 @@
 //   5. each dataset finding itself, and known minerals finding themselves
 //   6. the element weight % search: reading the input, the maths, and the
 //      ranking against brute force
+//   7. the searched chemistry written as a match's formula, the "not
+//      entered" marks, and the Scale box
 // Usage: node scripts/test-chemistry-search.mjs [path-to-cellparams_data.js]
 // Exits 1 if any check fails.
 
@@ -25,7 +27,7 @@ const DATA = process.argv[2] || join(ROOT, "public/odr_rruff/uploads/IMA/cellpar
 async function loadAppModules() {
   const outfile = join(tmpdir(), `chemistry-search-test-${process.pid}.mjs`);
   await build({
-    stdin: { contents: `export * from "./src/chemistrySearch.js"; export { ELEMENTS } from "./src/elements.js";`, resolveDir: ROOT, loader: "js" },
+    stdin: { contents: `export * from "./src/chemistrySearch.js"; export { ELEMENTS } from "./src/elements.js"; export * from "./src/scaleInput.js";`, resolveDir: ROOT, loader: "js" },
     bundle: true,
     platform: "node",
     format: "esm",
@@ -51,6 +53,9 @@ const {
   weightVector,
   weightsToFormula,
   searchByWeights,
+  fitToFormula,
+  roundCounts,
+  readScale,
   ELEMENTS,
 } = await loadAppModules();
 
@@ -632,6 +637,77 @@ section("6. Element weight % search");
   const t = Date.now();
   for (let i = 0; i < 10; i++) searchByWeights(index, asText(abellaite), { ignore: H });
   console.log(`   one weight % search: ${((Date.now() - t) / 10).toFixed(0)} ms`);
+}
+
+// --- 7. as the match's formula, not-entered marks, Scale box ----------------
+section("7. As the match's formula, not-entered marks, Scale box");
+{
+  const H = new Set(["H"]);
+  const fitWeights = (text, target, ignore = new Set()) => fitToFormula(searchByWeights({ entries: [] }, text).query.atoms, target, ignore);
+  const counts = (formula) => {
+    const out = new Map();
+    for (const [, symbol, n] of formula.matchAll(/([A-Z][a-z]?)(?:_([\d.]+)_)?/g)) out.set(symbol, (out.get(symbol) || 0) + Number(n ?? 1));
+    return out;
+  };
+  const sum = (m) => [...m.values()].reduce((a, b) => a + b, 0);
+
+  // His argyrodite analysis (R050437): 15 atoms, Ag first, Sn next to Ge.
+  const arg = fitWeights("Ge 5.6 Ag 75.74 S 16.86 Sn 0.01", "Ag_8_Ge^4+^S_6_");
+  const argCounts = counts(arg.formula);
+  check("argyrodite: 15 atoms", near(sum(argCounts), 15, 0.002) && arg.total === 15, arg.formula);
+  check("argyrodite: order Ag, Ge, Sn, S", [...argCounts.keys()].join(" ") === "Ag Ge Sn S", arg.formula);
+  const atomsOf = (symbol, wt) => wt / ELEMENTS[symbol].weight;
+  const argAtoms = atomsOf("Ag", 75.74) + atomsOf("Ge", 5.6) + atomsOf("S", 16.86) + atomsOf("Sn", 0.01);
+  const snExact = (15 * atomsOf("Sn", 0.01)) / argAtoms;
+  check("argyrodite: Sn trace to 1 significant figure", argCounts.get("Sn") === Number(snExact.toPrecision(1)), `${argCounts.get("Sn")} vs ${snExact}`);
+  check("argyrodite: 3 decimals at most", ![...arg.formula.matchAll(/_(\d*\.\d+)_/g)].some(([, n]) => Number(n) >= 0.01 && n.split(".")[1].length > 3), arg.formula);
+  // Same atom ratios as typed: Ag/S from weights.
+  const agS = (75.74 / ELEMENTS.Ag.weight) / (16.86 / ELEMENTS.S.weight);
+  check("argyrodite: Ag/S ratio kept", near(argCounts.get("Ag") / argCounts.get("S"), agS, 0.002), argCounts.get("Ag") / argCounts.get("S"));
+
+  // His Fe 58 Ni 22 P 20: 4 atoms as Fe3P with Ni by Fe; 3 as (Fe,Ni)2P.
+  const fe3p = fitWeights("Fe 58 Ni 22 P 20", "Fe_3_P");
+  check("Fe3P: 4 atoms, Ni next to Fe", near(sum(counts(fe3p.formula)), 4, 0.002) && [...counts(fe3p.formula).keys()].join(" ") === "Fe Ni P", fe3p.formula);
+  const fe2p = fitWeights("Fe 58 Ni 22 P 20", "(Fe,Ni)_2_P");
+  check("(Fe,Ni)2P: 3 atoms, in written order", near(sum(counts(fe2p.formula)), 3, 0.002) && [...counts(fe2p.formula).keys()].join(" ") === "Fe Ni P", fe2p.formula);
+  check("no elements in common and nothing to place", fitWeights("Na 50", "S") === null);
+  // Spryite, Ag8(As3+0.5As5+0.5)S6, with no As entered: Ge takes the As
+  // site, so 15 atoms, Ge between Ag and S.
+  const spry = fitWeights("Ge 5.6 Ag 75.74 S 16.86 Sn 0.01", "Ag_8_(As^3+^_0.5_As^5+^_0.5_)S_6_");
+  check("spryite: Ge on the As site, 15 atoms", spry.total === 15 && [...counts(spry.formula).keys()].join(" ") === "Ag Ge Sn S" && spry.shared.join(" ") === "Ag As S", JSON.stringify(spry));
+  // O not entered: scaled on the elements that were.
+  const abel = fitWeights("Na 3.9 Pb 71 C 4.1", "NaPb^2+^_2_(CO_3_)_2_(OH)", H);
+  check("abellaite without O: 5 atoms of Na, Pb, C", near(sum(counts(abel.formula)), 5, 0.002) && abel.shared.join(" ") === "Na Pb C", abel.formula);
+  // A formula search's atoms, too.
+  const di = fitToFormula(compositionVector("Ca2Mg2Si4O12").vector, "CaMgSi_2_O_6_");
+  check("formula: Ca2Mg2Si4O12 as diopside is CaMgSi2O6", di.formula === "CaMgSi_2_O_6_", di.formula);
+
+  check("roundCounts", roundCounts("Ag_8.06994_Sn_0.000412_S_6_Ge_0.98149_") === "Ag_8.07_Sn_0.0004_S_6_Ge_0.981_", roundCounts("Ag_8.06994_Sn_0.000412_S_6_Ge_0.98149_"));
+
+  // Not-entered marks and hiding them.
+  const tiny = { entries: ["NaCl", "Na3AsS4", "NaClO"].map((f) => ({ type: "R", recordUuid: f, mineralId: f, mineralName: f, vector: compositionVector(f).vector, alsoListedAs: [] })) };
+  const marked = searchByWeights(tiny, "Na 39.34, Cl 60.66");
+  const byId = new Map(marked.matches.map((m) => [m.recordUuid, m.notEntered.join(",")]));
+  check("not-entered marks", byId.get("NaCl") === "" && byId.get("Na3AsS4") === "As,S" && byId.get("NaClO") === "O", JSON.stringify([...byId]));
+  const hidden = searchByWeights(tiny, "Na 39.34, Cl 60.66", { onlyEntered: true });
+  check("only datasets with no elements not entered", hidden.matches.map((m) => m.recordUuid).join() === "NaCl");
+  const zero = searchByWeights(tiny, "Na 39.34, Cl 60.66, O 0", { onlyEntered: true });
+  check("an element entered as 0 isn't 'not entered'", zero.matches.some((m) => m.recordUuid === "NaClO"));
+  const formulaMarks = searchByFormula(tiny, "NaCl", { onlyEntered: true });
+  check("formula search hides them too", formulaMarks.matches.map((m) => m.recordUuid).join() === "NaCl");
+  const ignoredH = searchByFormula({ entries: [{ type: "R", recordUuid: "g", mineralId: "g", mineralName: "g", vector: compositionVector("CaSO4·2H2O").vector, alsoListedAs: [] }] }, "CaSO4", { ignore: H });
+  check("left-out H isn't 'not entered'", ignoredH.matches[0].notEntered.length === 0);
+
+  // The Scale box.
+  const c = new Map([["Ag", 8.531], ["Ge", 0.8], ["S", 5.755]]);
+  const scaleCases = [["2", 2], ["1/2", 0.5], ["15/(8.531+5.755)", 15 / (8.531 + 5.755)], ["S=6", 6 / 5.755], ["S = 6", 6 / 5.755], ["total=15", 15 / 15.086], ["atoms = 15", 15 / 15.086], ["2*3", 6], ["(1+1)/4", 0.5], [" 3 ", 3]];
+  for (const [text, factor] of scaleCases) {
+    const got = readScale(text, c);
+    check(`scale ${JSON.stringify(text)}`, near(got.factor, factor, 1e-12), JSON.stringify(got));
+  }
+  for (const bad of ["", "abc", "Cu=2", "1/0", "(2", "S=0", "-2", "2 3", "s=6"]) {
+    check(`scale error for ${JSON.stringify(bad)}`, Boolean(readScale(bad, c).error), JSON.stringify(readScale(bad, c)));
+  }
 }
 
 // --- report -----------------------------------------------------------------

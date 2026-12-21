@@ -6,6 +6,7 @@ import { formatDetailText, downloadTxt } from "./reportText.js";
 import { toFormattedFormula } from "./odrChemistryFormat.js";
 import { ELEMENTS, REE_ELEMENTS } from "./elements.js";
 import { solveSiteFill } from "./siteFill.js";
+import { readScale, atomCounts } from "./scaleInput.js";
 
 // A subscript containing a letter is one of two very different things:
 //   Type 1 — a clean numeric range, e.g. '_4.5-2.5_': the dash just
@@ -1976,7 +1977,17 @@ export default function MineralFormulaParser({ initialName, initialFormula, onBa
   const [scaleOrigin, setScaleOrigin] = useState(null);
   const canResetScale = scaleOrigin !== null && formulaInput === scaleOrigin.scaled;
   const applyScale = useCallback(() => {
-    const factor = parseNum(scaleInput.trim());
+    let counts = new Map();
+    try {
+      counts = atomCounts(analyze(`x\t${formattedFormula}`));
+    } catch {
+      // read below as a plain number only
+    }
+    const { factor, error } = readScale(scaleInput, counts);
+    if (error) {
+      setPlainFormulaNotice(error);
+      return;
+    }
     try {
       // Scaled from the converted form, since scaleFormulaStr only reads
       // _count_ syntax; the box then holds the formatted, scaled formula.
@@ -2222,18 +2233,20 @@ export default function MineralFormulaParser({ initialName, initialFormula, onBa
             </label>
             <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
               <span
-                style={{ display: "flex", alignItems: "center", gap: 4, color: COLORS.textDim, fontSize: 11.5 }}
-                title="Multiplies every subscript in the formula by this number (e.g. 2, 0.5 or 1/2). Weight percents don't change."
+                style={{ display: "flex", alignItems: "center", gap: 4, color: COLORS.textMid, fontSize: 12.5 }}
+                title="Multiplies every subscript in the formula: by a number (2, 1/2, 15/(8.531+5.755)), so an element has a count (S=6), or so the atoms add up to a total (total=15). Weight percents don't change."
               >
-                Scale ×
+                Scale
                 <input
                   value={scaleInput}
                   onChange={(e) => setScaleInput(e.target.value)}
+                  onFocus={(e) => e.target.select()}
                   onKeyDown={(e) => {
                     if (e.key === "Enter") applyScale();
                   }}
                   aria-label="Formula scale factor"
-                  style={{ width: 44, fontSize: 11.5, padding: "3px 5px", fontFamily: COLORS.mono }}
+                  placeholder="2, S=6, total=15"
+                  style={{ width: 130, fontSize: 12.5, padding: "4px 6px", fontFamily: COLORS.mono, color: COLORS.text }}
                 />
               </span>
               <button

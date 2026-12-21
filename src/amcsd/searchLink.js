@@ -23,3 +23,6 @@ export const amcsdSearchUrl = (amcsdId) => searchUrl("amcsd", "7191", "771", amc
 // RRUFF Chemistry & Cell Parameters: field 7173 is Cell Parameter ID,
 // datatype 768.
 export const cellParamSearchUrl = (cellParamId) => searchUrl("rruff_cellparams", "7173", "768", cellParamId);
+
+// RRUFF Samples: field 7069 is RRUFF ID, datatype 738.
+export const rruffSampleSearchUrl = (rruffId) => searchUrl("rruff_sample", "7069", "738", rruffId);
