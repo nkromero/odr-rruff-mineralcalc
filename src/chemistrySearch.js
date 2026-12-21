@@ -208,6 +208,8 @@ export async function buildSearchIndex(records, onProgress, chunkSize = 2000) {
         formula: r.empiricalFormula,
         reference: r.reference,
         rruffId: r.recordType === "R" ? r.downloadUrl.replace(/^\//, "") : null,
+        // A journal record's Cell Parameter ID, as its citation links it.
+        cellParamId: r.recordType === "J" && r.id ? r.id : null,
         vector,
         approximate,
         alsoListedAs: [],
@@ -226,8 +228,9 @@ export async function buildSearchIndex(records, onProgress, chunkSize = 2000) {
 // { error }. misfit is the root of the summed squared differences, in atom
 // percent. Options: ignore (symbols left out of both sides), types (record
 // types to include), onePerMineral (only each mineral's best dataset),
-// limit.
-export function searchByFormula(index, formula, { ignore = new Set(), types, onePerMineral = false, limit = 50 } = {}) {
+// onlyEntered (leave out datasets with an element the query doesn't have),
+// limit. Each match lists those elements in notEntered.
+export function searchByFormula(index, formula, { ignore = new Set(), types, onePerMineral = false, onlyEntered = false, limit = 50 } = {}) {
   const query = compositionVector(formula, ignore);
   if (query.error) return { error: query.error };
   const scored = [];
@@ -241,14 +244,24 @@ export function searchByFormula(index, formula, { ignore = new Set(), types, one
   const matches = [];
   const seenMinerals = new Set();
   for (const { entry, vector, sq } of scored) {
+    const missing = notEntered(entry.vector, query.vector, ignore);
+    if (onlyEntered && missing.length) continue;
     if (onePerMineral) {
       if (seenMinerals.has(entry.mineralId)) continue;
       seenMinerals.add(entry.mineralId);
     }
-    matches.push({ ...entry, vector, misfit: 100 * Math.sqrt(sq) });
+    matches.push({ ...entry, vector, misfit: 100 * Math.sqrt(sq), notEntered: missing });
     if (matches.length >= limit) break;
   }
-  return { query, matches };
+  return { query: { ...query, atoms: query.vector }, matches };
+}
+
+// The dataset's elements that the search didn't have (not typed, not left
+// out), with at least 0.1 atom %: "it has As, and you didn't enter any".
+function notEntered(atomVector, entered, ignore) {
+  const out = [];
+  for (const [symbol, x] of atomVector) if (x >= 0.001 && !entered.has(symbol) && !ignore.has(symbol)) out.push(symbol);
+  return out;
 }
 
 // The vector with `ignore`'s elements taken out and the rest rescaled to
@@ -328,7 +341,7 @@ export const OTHER = "Other";
 // and there is no Other: each element not entered counts as 0 on its own. `ignore`'s elements are left out of both sides
 // and the rest rescaled (an analysis's unknown share stays unknown). misfit
 // is in weight percent.
-export function searchByWeights(index, text, { ignore = new Set(), types, onePerMineral = false, rescale = false, limit = 50 } = {}) {
+export function searchByWeights(index, text, { ignore = new Set(), types, onePerMineral = false, rescale = false, onlyEntered = false, limit = 50 } = {}) {
   const parsed = parseWeightPercents(text);
   if (parsed.error) return { error: parsed.error };
   const scale = rescale ? parsed.total : Math.max(parsed.total, 100);
@@ -348,7 +361,7 @@ export function searchByWeights(index, text, { ignore = new Set(), types, onePer
     for (const [symbol, x] of vector) vector.set(symbol, x / total);
   } else vector.set(OTHER, other);
   const known = new Map([...vector].filter(([symbol, x]) => symbol !== OTHER && x > 0));
-  const query = { vector, total: parsed.total, other, formula: known.size ? weightsToFormula(known) : "" };
+  const query = { vector, total: parsed.total, other, formula: known.size ? weightsToFormula(known) : "", atoms: atomFractions(known) };
   const scored = [];
   for (const entry of index.entries) {
     if (types && !types.has(entry.type)) continue;
@@ -372,12 +385,124 @@ export function searchByWeights(index, text, { ignore = new Set(), types, onePer
   const matches = [];
   const seenMinerals = new Set();
   for (const { entry, vector: lumped, sq } of scored) {
+    const missing = notEntered(entry.vector, vector, ignore);
+    if (onlyEntered && missing.length) continue;
     if (onePerMineral) {
       if (seenMinerals.has(entry.mineralId)) continue;
       seenMinerals.add(entry.mineralId);
     }
-    matches.push({ ...entry, vector: lumped, misfit: 100 * Math.sqrt(sq) });
+    matches.push({ ...entry, vector: lumped, misfit: 100 * Math.sqrt(sq), notEntered: missing });
     if (matches.length >= limit) break;
   }
   return { query, matches };
+}
+
+// Weight fractions as atom fractions (each over its atomic mass).
+function atomFractions(weightFractions) {
+  const atoms = [...weightFractions].map(([symbol, w]) => [symbol, w / ELEMENTS[symbol].weight]);
+  const total = atoms.reduce((sum, [, n]) => sum + n, 0);
+  return new Map(total > 0 ? atoms.map(([symbol, n]) => [symbol, n / total]) : []);
+}
+
+// ---------------------------------------------------------------------------
+// The searched chemistry written as a match's formula.
+// ---------------------------------------------------------------------------
+
+// A count to 3 decimals, or to 1 significant figure under 0.01 (Sn 0.0006),
+// where 3 decimals would throw a trace element's weight % far off.
+function roundCount(n) {
+  return n >= 0.01 ? String(Number(n.toFixed(3))) : String(Number(n.toPrecision(1)));
+}
+function countText(n) {
+  const text = roundCount(n);
+  return text === "1" ? "" : `_${text}_`;
+}
+
+// Compares two lists of numbers by their first difference.
+function lessThan(a, b) {
+  for (let k = 0; k < a.length; k++) if (a[k] !== b[k]) return a[k] < b[k];
+  return false;
+}
+
+// Every decimal count in an app-syntax formula rounded as above.
+export function roundCounts(formulaStr) {
+  return formulaStr.replace(/_(\d*\.\d+)_/g, (whole, n) => `_${roundCount(Number(n))}_`);
+}
+
+// The searched atoms (Map symbol → atom fraction) as a formula the size of
+// `targetFormula`. Each searched element the target doesn't have goes with
+// the target element it most likely substitutes for: a valence it can take
+// closest to that element's (same sign), then its highest valence closest
+// (Sn4+ over Sn2+), then the closest atomic mass. The
+// target element can be one that wasn't searched for (Ge on spryite's As
+// site when no As was entered). The formula is scaled so its atoms add up
+// to the target's atoms of the elements searched for plus the sites taken
+// by other elements; a target element neither searched for nor taken, like
+// O left out of an analysis, doesn't count. Elements come in the target's
+// order, each other element right after its site. So Ag 75.74, Ge 5.6,
+// S 16.86, Sn 0.01 as argyrodite, Ag8GeS6, is Ag8.07Ge0.886Sn0.001S6.043,
+// 15 atoms in all.
+// → { formula (app syntax), total (atoms), shared: the target elements
+// counted } or null when nothing can be placed.
+export function fitToFormula(atoms, targetFormula, ignore = new Set()) {
+  let parts;
+  try {
+    parts = analyzeParts(toAppSyntax(targetFormula));
+  } catch {
+    return null;
+  }
+  const target = new Map();
+  for (const result of parts) {
+    const columns = result.isRange ? result.columns : [result];
+    for (const column of columns) {
+      for (const a of column.atoms) {
+        if (a.symbol === "Bx" || ignore.has(a.symbol) || !(a.count > 0)) continue;
+        const known = target.get(a.symbol);
+        if (known) known.count += a.count / columns.length;
+        else target.set(a.symbol, { count: a.count / columns.length, valence: a.valence });
+      }
+    }
+  }
+  // In the order the formula is written ((Fe,Ni)2P: Fe, Ni, P), which the
+  // parser's end-member columns don't keep.
+  const written = toAppSyntax(targetFormula).replace(/\^[^^]*\^|_[^_]*_/g, " ");
+  const position = (symbol) => {
+    const at = written.search(new RegExp(`${symbol}(?![a-z])`));
+    return at < 0 ? Infinity : at;
+  };
+  const sites = [...target.keys()].sort((a, b) => position(a) - position(b));
+  const after = new Map(sites.map((symbol) => [symbol, []]));
+  const extras = [...atoms.keys()].filter((symbol) => !target.has(symbol) && atoms.get(symbol) > 0);
+  extras.sort((a, b) => atoms.get(b) - atoms.get(a));
+  const trailing = [];
+  for (const symbol of extras) {
+    const valences = ELEMENTS[symbol]?.valences || [];
+    const weight = ELEMENTS[symbol]?.weight || 0;
+    let best = null;
+    for (const site of sites) {
+      const v = target.get(site).valence;
+      const same = valences.filter((x) => x !== 0 && v !== 0 && Math.sign(x) === Math.sign(v));
+      if (!same.length) continue;
+      const highest = same.reduce((a, b) => (Math.abs(b) > Math.abs(a) ? b : a));
+      const score = [
+        Math.min(...same.map((x) => Math.abs(x - v))),
+        Math.abs(highest - v),
+        Math.abs((ELEMENTS[site]?.weight || 0) - weight),
+      ];
+      if (!best || lessThan(score, best.score)) best = { site, score };
+    }
+    (best ? after.get(best.site) : trailing).push(symbol);
+  }
+  const counted = sites.filter((symbol) => atoms.has(symbol) || after.get(symbol).length);
+  let total = 0;
+  for (const symbol of counted) total += target.get(symbol).count;
+  let searched = 0;
+  for (const x of atoms.values()) searched += x;
+  if (!(total > 0) || !(searched > 0)) return null;
+  const scale = total / searched;
+  const sequence = sites
+    .flatMap((symbol) => [...(atoms.has(symbol) ? [symbol] : []), ...after.get(symbol)])
+    .concat(trailing);
+  const formula = sequence.map((symbol) => `${symbol}${countText(atoms.get(symbol) * scale)}`).join("");
+  return { formula, total, shared: counted };
 }

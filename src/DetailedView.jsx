@@ -232,7 +232,10 @@ const DetailedView = memo(function DetailedView({ result, citation, formulaStr, 
   const showOxides = oxides && view === "oxides";
   let cationCount = 0;
   let anionCount = 0;
+  // Every atom, H included: what the Scale box's total=15 scales to.
+  let atomTotal = 0;
   for (const a of result.atoms) {
+    atomTotal += a.count;
     if (a.valence > 0) {
       if (a.symbol !== "H") cationCount += a.count;
     } else if (a.valence < 0) anionCount += a.count;
@@ -288,6 +291,7 @@ const DetailedView = memo(function DetailedView({ result, citation, formulaStr, 
         )}
         {showValence && <Stat label="Cations (M) excluding H" value={cationCount.toFixed(3)} />}
         {showValence && <Stat label="Anions (X)" value={anionCount.toFixed(3)} />}
+        <Stat label="Total atoms" value={atomTotal.toFixed(3)} />
       </div>
 
       {oxides && <ViewTabs view={view} onChange={setView} />}

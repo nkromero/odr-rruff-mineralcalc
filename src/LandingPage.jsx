@@ -1,7 +1,9 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { COLORS, displayFormulaStr, backButtonStyle } from "./shared.jsx";
 import { SummaryView, SummaryDetail, FormulaHeader } from "./SummaryView.jsx";
-import { analyze, EXAMPLES } from "./MineralFormulaParser.jsx";
+import { analyze, EXAMPLES, scaleFormulaStr } from "./MineralFormulaParser.jsx";
+import { readScale, atomCounts } from "./scaleInput.js";
+import { roundCounts } from "./chemistrySearch.js";
 import { loadCitationsForMineral } from "./cellparamsLoader.js";
 import { loadMineralForRecord } from "./mineralDataSources.js";
 import {
@@ -153,16 +155,54 @@ export default function LandingPage({ onEdit, onSearch }) {
     setOpenColumnIndex(null);
   };
 
+  // A compared formula (&compare=, from the chemistry search) comes already
+  // written at this mineral's size, so it isn't rescaled automatically; the
+  // Scale box rescales it by hand (see readScale). &total= is what the
+  // searched weight percents added up to: the formula's weight percents are
+  // those rescaled to 100 %.
+  const compareTotal = useMemo(() => (compareFormula ? Number(getQueryParam("total")) || null : null), [compareFormula]);
+  const compareLabel = compareTotal
+    ? `Your analysis, weight % rescaled to 100% from ${compareTotal}%`
+    : "Your formula";
+  const [compareScale, setCompareScale] = useState(null);
+  const [compareScaleInput, setCompareScaleInput] = useState("");
+  const [compareScaleError, setCompareScaleError] = useState(null);
+  const shownCompareFormula = useMemo(() => {
+    if (!compareFormula || !compareScale) return compareFormula;
+    try {
+      return roundCounts(scaleFormulaStr(compareFormula, compareScale));
+    } catch {
+      return compareFormula;
+    }
+  }, [compareFormula, compareScale]);
+  const applyCompareScale = () => {
+    let counts = new Map();
+    try {
+      counts = atomCounts(analyze(`x\t${shownCompareFormula}`));
+    } catch {
+      // read as a plain number only
+    }
+    const { factor, error } = readScale(compareScaleInput, counts);
+    if (error) {
+      setCompareScaleError(error);
+      return;
+    }
+    setCompareScaleError(null);
+    const next = (compareScale || 1) * factor;
+    setCompareScale(Math.abs(next - 1) < 1e-12 ? null : next);
+    setOpenColumnIndex(null);
+  };
+
   // A ?UUID= link's citations come from its record.
   // A compared formula is read as is, like a measured analysis: scaled to
   // the ideal formula's size, but no H or other element added.
   const citations = useMemo(() => {
-    if (compareFormula) return [{ formula: compareFormula, cell: null, citation: "Your formula", readAsIs: true }];
+    if (compareFormula) return [{ formula: shownCompareFormula, cell: null, citation: compareLabel, readAsIs: true, keepScale: true }];
     if (!lookupUuid) return fetched?.citations || [];
     const list = lookup?.citations || [];
     if (!amcDivisor) return list;
     return list.map((c) => (c.amcScale ? c.amcScale.withDivisor(amcDivisor) || c : c));
-  }, [lookupUuid, lookup, fetched, amcDivisor, compareFormula]);
+  }, [lookupUuid, lookup, fetched, amcDivisor, compareFormula, shownCompareFormula, compareLabel]);
   // Waits for the ?UUID= lookup, since the ideal formula guides how
   // citations are read.
   // citationErrors: the citations whose formula couldn't be read, reported
@@ -330,7 +370,7 @@ export default function LandingPage({ onEdit, onSearch }) {
           />
         ) : rows.length > 0 ? (
           <>
-            {(hasMatchingColumns || amcScale) && (
+            {(hasMatchingColumns || amcScale || compareFormula) && (
             <div
               style={{
                 display: "flex",
@@ -377,6 +417,44 @@ export default function LandingPage({ onEdit, onSearch }) {
                   </button>
                 )}
                 {amcFactorError && <span style={{ color: COLORS.warn }}>{amcFactorError}</span>}
+              </span>
+            )}
+            {compareFormula && (
+              <span
+                style={{ display: "flex", alignItems: "center", gap: 6, color: COLORS.textMid }}
+                title="Multiplies every subscript of your formula: by a number (2, 1/2, 15/(8.531+5.755)), so an element has a count (S=6), or so the atoms add up to a total (total=15). Weight percents don't change."
+              >
+                Scale your formula
+                <input
+                  value={compareScaleInput}
+                  onChange={(e) => setCompareScaleInput(e.target.value)}
+                  onFocus={(e) => e.target.select()}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") applyCompareScale();
+                  }}
+                  placeholder="2, S=6, total=15"
+                  aria-label="Scale for your formula"
+                  style={{ width: 130, fontSize: 12.5, padding: "4px 6px", fontFamily: COLORS.mono, color: COLORS.text }}
+                />
+                <button type="button" onClick={applyCompareScale} style={amcButtonStyle}>
+                  Scale formula
+                </button>
+                {compareScale && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCompareScale(null);
+                      setCompareScaleInput("");
+                      setCompareScaleError(null);
+                      setOpenColumnIndex(null);
+                    }}
+                    title="Puts your formula back the way it was before scaling"
+                    style={amcButtonStyle}
+                  >
+                    Reset
+                  </button>
+                )}
+                {compareScaleError && <span style={{ color: COLORS.warn }}>{compareScaleError}</span>}
               </span>
             )}
             {hasMatchingColumns && (
