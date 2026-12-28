@@ -159,10 +159,15 @@ export default function LandingPage({ onEdit, onSearch }) {
   // written at this mineral's size, so it isn't rescaled automatically; the
   // Scale box rescales it by hand (see readScale). &total= is what the
   // searched weight percents added up to: the formula's weight percents are
-  // those rescaled to 100 %.
+  // those rescaled to 100 %. &addedO= is the weight % of O the oxide search
+  // added to them for this mineral (see searchByOxides).
   const compareTotal = useMemo(() => (compareFormula ? Number(getQueryParam("total")) || null : null), [compareFormula]);
+  const compareAddedO = useMemo(() => (compareFormula ? Number(getQueryParam("addedO")) || 0 : 0), [compareFormula]);
+  const compareSum = compareTotal && Number((compareTotal + compareAddedO).toFixed(2));
   const compareLabel = compareTotal
-    ? `Your analysis, weight % rescaled to 100% from ${compareTotal}%`
+    ? "Your analysis" +
+      (compareAddedO ? `, with ${compareAddedO}% O added` : "") +
+      (Math.abs(compareSum - 100) >= 0.02 ? `, weight % rescaled to 100% from ${compareSum}%` : "")
     : "Your formula";
   const [compareScale, setCompareScale] = useState(null);
   const [compareScaleInput, setCompareScaleInput] = useState("");

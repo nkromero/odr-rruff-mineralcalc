@@ -11,7 +11,15 @@
 //      ranking against brute force
 //   7. the searched chemistry written as a match's formula, the "not
 //      entered" marks, and the Scale box
-// Usage: node scripts/test-chemistry-search.mjs [path-to-cellparams_data.js]
+//   8. the oxide weight % search: reading the input, the O it works out, the
+//      missing share, and the calculator's own oxide tables finding their
+//      dataset
+//   9. every dataset against itself in all three searches, and measured
+//      RRUFF chemistry finding its mineral among the AMCSD and journal records
+//  10. input as people paste it: subscript characters, table headings and
+//      totals, uncertainties, elements below detection
+// Usage: node scripts/test-chemistry-search.mjs [path-to-cellparams_data.js] [--sections=1,2]
+// Every section runs unless --sections picks some, e.g. to run them side by side.
 // Exits 1 if any check fails.
 
 import { rmSync } from "node:fs";
@@ -22,12 +30,15 @@ import { build } from "esbuild";
 import { loadCellparamsRecords } from "./cellparamsRecords.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const DATA = process.argv[2] || join(ROOT, "public/odr_rruff/uploads/IMA/cellparams_data.js");
+const ARGS = process.argv.slice(2);
+const SECTIONS = ARGS.find((a) => a.startsWith("--sections="))?.slice("--sections=".length).split(",").map(Number);
+const runs = (n) => !SECTIONS || SECTIONS.includes(n);
+const DATA = ARGS.find((a) => !a.startsWith("--")) || join(ROOT, "public/odr_rruff/uploads/IMA/cellparams_data.js");
 
 async function loadAppModules() {
   const outfile = join(tmpdir(), `chemistry-search-test-${process.pid}.mjs`);
   await build({
-    stdin: { contents: `export * from "./src/chemistrySearch.js"; export { ELEMENTS } from "./src/elements.js"; export * from "./src/scaleInput.js";`, resolveDir: ROOT, loader: "js" },
+    stdin: { contents: `export * from "./src/chemistrySearch.js"; export { ELEMENTS } from "./src/elements.js"; export * from "./src/scaleInput.js"; export { computeOxides } from "./src/oxideWeights.js"; export { analyze, scaleFormulaStr } from "./src/MineralFormulaParser.jsx"; export { toLatinLetters, toFormattedFormula } from "./src/odrChemistryFormat.js";`, resolveDir: ROOT, loader: "js" },
     bundle: true,
     platform: "node",
     format: "esm",
@@ -45,6 +56,7 @@ async function loadAppModules() {
 const {
   compositionVector,
   squaredMisfit,
+  HYDROGEN,
   buildSearchIndex,
   searchByFormula,
   withoutNotes,
@@ -56,6 +68,13 @@ const {
   fitToFormula,
   roundCounts,
   readScale,
+  parseOxidePercents,
+  searchByOxides,
+  computeOxides,
+  analyze,
+  scaleFormulaStr,
+  toLatinLetters,
+  toFormattedFormula,
   ELEMENTS,
 } = await loadAppModules();
 
@@ -80,7 +99,7 @@ const section = (title) => console.log(`\n== ${title}`);
 
 // --- 1. vector and misfit maths --------------------------------------------
 section("1. Vector and misfit maths");
-{
+if (runs(1)) {
   const d = compositionVector("CaMgSi2O6");
   check("diopside reads", !d.error, d.error);
   check("diopside vector", sameVector(d.vector, vec({ Ca: 1, Mg: 1, Si: 2, O: 6 })), vecText(d.vector));
@@ -117,7 +136,7 @@ section("1. Vector and misfit maths");
 
 // --- 2. reading typed formulas ---------------------------------------------
 section("2. Reading typed formulas");
-{
+if (runs(2)) {
   const cases = [
     // [typed, expected amounts, label]
     ["Mg.457Si.974Ca.397O4.5", { Mg: 0.457, Si: 0.974, Ca: 0.397, O: 4.5 }, "decimals without a leading 0"],
@@ -175,7 +194,7 @@ section("2. Reading typed formulas");
   }
 }
 
-{
+if (runs(2)) {
   const notes = [
     ["Cu_1.00_(Ag_3.28_Cu_2.72_)Ag_9.61_(As_1.63_Sb_0.37_)S_11_  (Dark material is chalcopyrite)", "Cu_1.00_(Ag_3.28_Cu_2.72_)Ag_9.61_(As_1.63_Sb_0.37_)S_11_"],
     ["Fe^3+^_1.93_(Te_1.02_O_3_)_3_·2H_2_O    (Based on 11 O atoms. H2O added as the ideal value)", "Fe^3+^_1.93_(Te_1.02_O_3_)_3_·2H_2_O"],
@@ -203,7 +222,7 @@ console.log(`   index built in ${Date.now() - t0} ms: ${index.entries.length.toL
 const uniqueWithFormula = new Set(records.filter((r) => r.empiricalFormula).map((r) => r.recordUuid)).size;
 check("index + unreadable = distinct datasets with a formula", index.entries.length + index.unreadable === uniqueWithFormula, `${index.entries.length} + ${index.unreadable} vs ${uniqueWithFormula}`);
 check("fewer than 0.5% unreadable", index.unreadable / withFormula < 0.005, `${index.unreadable}`);
-{
+if (runs(3)) {
   let bad = 0;
   for (const e of index.entries) {
     const sum = [...e.vector.values()].reduce((s, x) => s + x, 0);
@@ -288,7 +307,7 @@ function simpleAmounts(formula) {
 }
 
 section("3. Every dataset formula vs an independent simple parser");
-{
+if (runs(3)) {
   let compared = 0;
   let skipped = 0;
   const mismatches = [];
@@ -359,7 +378,7 @@ function compareToBruteForce(label, formula, options, limit = 50) {
 }
 
 section("4. Ranking vs brute-force least squares");
-{
+if (runs(4)) {
   const H = new Set(["H"]);
   const queries = ["CaMgSi2O6", "Mg.457Si.974Ca.397O4.5", "CaCO3", "Fe2SiO4", "NaAlSi3O8", "CaSO4·2H2O", "Cu2(CO3)(OH)2", "PbS", "Au"];
   for (const q of queries) {
@@ -409,7 +428,7 @@ section("4. Ranking vs brute-force least squares");
 
 // --- 5. self-retrieval and known minerals ------------------------------------
 section("5. Datasets and known minerals finding themselves");
-{
+if (runs(5)) {
   const H = new Set(["H"]);
   // Every 25th dataset: searching its own formula has to give misfit 0 at
   // rank 1, with the dataset itself among the zero-misfit ties.
@@ -474,7 +493,7 @@ section("5. Datasets and known minerals finding themselves");
 
 // --- 6. element weight % search --------------------------------------------
 section("6. Element weight % search");
-{
+if (runs(6)) {
   const H = new Set(["H"]);
   const wt = (symbol) => ELEMENTS[symbol].weight;
 
@@ -641,7 +660,7 @@ section("6. Element weight % search");
 
 // --- 7. as the match's formula, not-entered marks, Scale box ----------------
 section("7. As the match's formula, not-entered marks, Scale box");
-{
+if (runs(7)) {
   const H = new Set(["H"]);
   const fitWeights = (text, target, ignore = new Set()) => fitToFormula(searchByWeights({ entries: [] }, text).query.atoms, target, ignore);
   const counts = (formula) => {
@@ -708,6 +727,249 @@ section("7. As the match's formula, not-entered marks, Scale box");
   for (const bad of ["", "abc", "Cu=2", "1/0", "(2", "S=0", "-2", "2 3", "s=6"]) {
     check(`scale error for ${JSON.stringify(bad)}`, Boolean(readScale(bad, c).error), JSON.stringify(readScale(bad, c)));
   }
+}
+
+// --- 8. oxide weight % ------------------------------------------------------
+if (runs(8)) {
+  section("8. Oxide weight %");
+  const w = (s) => ELEMENTS[s].weight;
+  // Reading.
+  const diopside = "SiO2 55.49, MgO 18.61, CaO 25.90";
+  const want = parseOxidePercents(diopside);
+  check("diopside total", near(want.total, 100, 1e-9), String(want.total));
+  check("diopside Si", near(want.weights.get("Si"), (55.49 * w("Si")) / (w("Si") + 2 * w("O")), 1e-9));
+  check("O is the rest", near([...want.weights.values()].reduce((a, b) => a + b, 0), 100, 1e-9));
+  for (const text of ["SiO2: 55.49 % MgO=18.61; CaO 25.90%", "SiO2\t55.49\nMgO\t18.61\nCaO\t25.90", "SiO₂ 55.49 MgO 18.61 CaO 25.9", "SiO_2_ 55.49, MgO 18.61, CaO 25.90"]) {
+    const p = parseOxidePercents(text);
+    check(`reads ${JSON.stringify(text)}`, !p.error && sameVector(p.weights, want.weights), p.error);
+  }
+  for (const iron of ["FeOT", "FeO*", "FeO(T)", "FeOtot", "FeO(tot)", "FeOt"]) {
+    const p = parseOxidePercents(`${iron} 50, SiO2 50`);
+    check(`total iron ${iron}`, !p.error && sameVector(p.weights, parseOxidePercents("FeO 50, SiO2 50").weights), p.error);
+  }
+  const both = parseOxidePercents("FeO 31.03, Fe2O3 68.97");
+  check("FeO + Fe2O3 is magnetite", !both.error && sameVector(new Map([...both.weights].map(([s, x]) => [s, x / both.total])), weightVector(compositionVector("Fe3O4").vector), 2e-4), both.error);
+  const water = parseOxidePercents("Al2O3 60, H2O+ 30, H2O- 10");
+  check("H2O+ and H2O-", !water.error && near(water.weights.get("H"), (40 * 2 * w("H")) / (2 * w("H") + w("O")), 1e-9), water.error);
+  for (const ok of ["MnO2 100", "Pr6O11 100", "U3O8 100", "CeO2 100", "SO2 5 CaO 95", "(NH4)2O 10, SO3 90", "K2O 0, SiO2 100"]) {
+    check(`accepts ${ok}`, !parseOxidePercents(ok).error, parseOxidePercents(ok).error);
+  }
+  for (const bad of ["", "SiO2", "SiO2 40 MgO", "SiO2 40 SiO2 2", "sio2 40", "Si 40", "O 40", "Fe 5, SiO2 95", "AlO3 50", "Na2O2 5", "XxO 3", "SiO2 0", "F 40", "SiO2 40, oops", "SiO255.49", "CaCO3 100"]) {
+    check(`error for ${JSON.stringify(bad)}`, Boolean(parseOxidePercents(bad).error), JSON.stringify([...(parseOxidePercents(bad).weights || [])]));
+  }
+
+  // The O that F replaces comes off, once, whether or not O=F2 is entered.
+  const topaz = parseOxidePercents("Al2O3 55.40, SiO2 32.65, F 20.65");
+  const topazIdeal = weightVector(compositionVector("Al2SiO4F2").vector);
+  check("topaz total 100 after O=F2", near(topaz.total, 100, 0.02), String(topaz.total));
+  check("topaz elements", [...topazIdeal].every(([s, x]) => near(topaz.weights.get(s) / topaz.total, x, 2e-4)));
+  for (const line of ["- O=F2 -8.69", "-O=F2 8.69", "O=F2 -8.69", "- O=F_2_\t-8.695", "O=F 8.69"]) {
+    const p = parseOxidePercents(`Al2O3 55.40\nSiO2 32.65\nF 20.65\n${line}`);
+    check(`skips ${JSON.stringify(line)}`, !p.error && sameVector(p.weights, topaz.weights), p.error);
+  }
+  const fluorite = parseOxidePercents("CaO 71.83, F 48.67");
+  check("fluorite keeps no O", near(fluorite.weights.get("O"), 0, 0.02) && near(fluorite.total, 100, 0.03), vecText(fluorite.weights));
+
+  // Known minerals, one dataset each.
+  const made = await buildSearchIndex(
+    ["CaMgSi2O6", "Fe2O3", "FeO", "FeS", "Fe", "CaCO3", "CaO", "Mg(OH)2", "MgO", "Ca3Fe2Si3O12", "Ca3Al2Si3O12", "KAl2AlSi3O10(OH)2", "KAlSi3O8"].map((formula, i) => ({
+      recordType: "J", recordUuid: `u${i}`, mineralId: `m${i}`, mineralName: formula, empiricalFormula: formula, reference: "", downloadUrl: "", id: String(i),
+    }))
+  );
+  const H = new Set(["H"]);
+  const first = (text, options = { ignore: H }) => searchByOxides(made, text, options).matches[0];
+  for (const [text, formula, addedO] of [
+    [diopside, "CaMgSi2O6", 0],
+    ["FeO 89.98", "Fe2O3", 10.02],
+    ["FeO 100", "FeO", 0],
+    ["CaO 56.03", "CaCO3", 31.97],
+    ["CaO 100", "CaO", 0],
+    ["MgO 69.11", "Mg(OH)2", null],
+    ["CaO 33.10, FeO 28.28, SiO2 35.47", "Ca3Fe2Si3O12", 3.15],
+    ["K2O 11.82, Al2O3 38.40, SiO2 45.25", "KAl2AlSi3O10(OH)2", null],
+  ]) {
+    const m = first(text);
+    check(`${text} finds ${formula}`, m.formula === formula && (addedO === null || near(100 * m.addedOxygen || 0, addedO, 0.03)), `${m.formula} misfit ${m.misfit} O+${100 * m.addedOxygen}`);
+  }
+  check("FeO 89.98 as hematite is Fe2O3", fitToFormula(first("FeO 89.98").atoms, "Fe2O3").formula === "Fe_2_O_3_", fitToFormula(first("FeO 89.98").atoms, "Fe2O3").formula);
+  check("Rescale: FeO 89.98 finds FeO", first("FeO 89.98", { rescale: true }).formula === "FeO" && first("FeO 89.98", { rescale: true }).misfit < 0.01);
+
+  // The split of the missing share is the best one: no other does better.
+  const q = searchByOxides(made, "CaO 40, SiO2 30", { ignore: H, limit: 100 });
+  for (const m of q.matches) {
+    let best = Infinity;
+    for (let k = 0; k <= 1000; k++) {
+      const t = (q.query.other * k) / 1000;
+      const v = new Map(q.query.vector).set("O", q.query.vector.get("O") + t).set("Other", q.query.other - t);
+      best = Math.min(best, 100 * Math.sqrt(squaredMisfit(v, m.vector)));
+    }
+    check(`best split for ${m.formula}`, m.misfit <= best + 1e-9 && near(m.misfit, best, 0.03), `${m.misfit} vs ${best}`);
+  }
+
+  // The calculator's own oxide table for a dataset finds that dataset.
+  let tried = 0;
+  const lost = [];
+  const balanced = index.entries.filter((e) => !e.approximate);
+  for (let i = 0; i < balanced.length; i += 97) {
+    const e = balanced[i];
+    let table;
+    try {
+      table = computeOxides(analyze(`x\t${toAppSyntax(e.formula)}`));
+    } catch {
+      continue;
+    }
+    if (!table) continue;
+    // Oxides of one element at two valences are separate rows, which stay so.
+    const text = table.rows.map((row) => `${row.formula}\t${row.percent.toFixed(4)}`).join("\n");
+    const parsed = parseOxidePercents(text);
+    if (parsed.error) {
+      lost.push(`${e.formula}: ${parsed.error}`);
+      continue;
+    }
+    tried++;
+    const found = searchByOxides({ entries: [e] }, text, {}).matches[0];
+    // Near-balanced formulas have slightly more or less O than their oxides.
+    if (!(found.misfit < 0.5)) lost.push(`${e.mineralName} ${e.formula}: ${found.misfit}`);
+  }
+  console.log(`   ${tried} datasets' oxide tables searched`);
+  check("oxide tables find their dataset", tried > 50 && lost.length === 0, `${tried} tried; ${lost.length} lost: ${lost.slice(0, 6).join(" | ")}`);
+}
+
+// --- 9. every dataset, and measured chemistry --------------------------------
+if (runs(9)) {
+  section("9. Every dataset, and measured chemistry");
+  const H = new Set(HYDROGEN);
+  const asText = (weights, digits, factor = () => 1) => [...weights].map(([s, x]) => `${s} ${(100 * x * factor()).toFixed(digits)}`).join(", ");
+  const lost = { formula: [], weight: [], fit: [] };
+  for (const e of index.entries) {
+    const only = { entries: [e] };
+    if (![...e.vector.keys()].every((s) => H.has(s))) {
+      const r = searchByFormula(only, withoutNotes(e.formula), { ignore: H });
+      if (!(r.matches?.[0]?.misfit < 1e-6)) lost.formula.push(`${e.mineralName} ${e.formula} ${r.error || ""}`);
+    }
+    // Two decimals, as an analysis is written.
+    const r = searchByWeights(only, asText(weightVector(e.vector), 2));
+    if (!(r.matches?.[0]?.misfit < 0.05)) lost.weight.push(`${e.mineralName} ${e.formula} ${r.error || ""}`);
+    const fit = fitToFormula(e.vector, withoutNotes(e.formula));
+    const back = fit && compositionVector(fit.formula);
+    if (!back?.vector || 100 * Math.sqrt(squaredMisfit(back.vector, e.vector)) > 0.3) lost.fit.push(`${e.mineralName} ${e.formula}`);
+  }
+  for (const [kind, list] of Object.entries(lost)) check(`every dataset finds itself: ${kind}`, list.length === 0, `${list.length}: ${list.slice(0, 4).join(" | ")}`);
+
+  let seed = 7;
+  const rand = () => ((seed = (seed * 1103515245 + 12345) % 2 ** 31) / 2 ** 31);
+  const noise = () => 1 + 0.04 * (rand() - 0.5); // up to 2 % off either way
+  const elsewhere = new Set(index.entries.filter((e) => e.type !== "R").map((e) => e.mineralId));
+  const measured = index.entries.filter((e) => e.type === "R" && elsewhere.has(e.mineralId));
+  const options = { ignore: H, types: new Set(["A", "J"]), onePerMineral: true, limit: 5 };
+  let tried = 0;
+  const found = { formula: 0, weight: 0 };
+  for (let i = 0; i < measured.length; i += Math.ceil(measured.length / 150)) {
+    const e = measured[i];
+    tried++;
+    const has = (r) => r.matches?.some((m) => m.mineralId === e.mineralId);
+    if (has(searchByFormula(index, withoutNotes(e.formula), options))) found.formula++;
+    if (has(searchByWeights(index, asText(weightVector(e.vector), 2, noise), options))) found.weight++;
+  }
+  console.log(`   of ${tried} measured RRUFF samples, mineral in the top 5: ${found.formula} by formula, ${found.weight} by weight % with noise`);
+  check("measured chemistry: over 90% in the top 5", found.formula > 0.9 * tried && found.weight > 0.9 * tried, JSON.stringify(found));
+}
+
+// --- 10. input as people paste it ---------------------------------------------
+if (runs(10)) {
+  section("10. Pasted input");
+  const none = { entries: [] };
+  const read = (f) => searchByFormula(none, f).query?.vector;
+  for (const [text, same] of [
+    ["CaMgSi₂O₆", "CaMgSi2O6"], ["CaSO₄·2H₂O", "CaSO4·2H2O"], ["Fe³⁺₂O₃", "Fe2O3"], ["Mg₁.₅Fe₀.₅SiO₄", "Mg1.5Fe0.5SiO4"],
+    ["CaSO4.2H2O", "CaSO4·2H2O"], ["CaSO4.0.5H2O", "CaSO4·0.5H2O"], ["CuSO4.5H2O", "CuSO4·5H2O"], ["Cu3(AsO4)2.5H2O", "Cu3(AsO4)2·5H2O"], ["Al2Si2O5(OH)4.2H2O", "Al2Si2O5(OH)4·2H2O"],
+  ]) check(`${text} is ${same}`, read(text) && sameVector(read(text), read(same)), searchByFormula(none, text).error);
+  const empirical = read("Mg.457Si.974O4.5H2O");
+  check("a decimal count stays one next to other decimals", near(empirical.get("O") / empirical.get("Mg"), 5.5 / 0.457, 1e-6), vecText(empirical));
+  check("weight percents in the formula box are an error", Boolean(searchByFormula(none, "SiO2 55.49, MgO 18.61").error) && Boolean(searchByFormula(none, "SiO2 55.49").error));
+
+  const same = (parse, text, plain) => {
+    const a = parse(text);
+    const b = parse(plain);
+    check(`reads ${JSON.stringify(text)}`, !a.error && sameVector(a.weights, b.weights) && [...a.weights.keys()].sort().join() === [...b.weights.keys()].sort().join(), a.error || vecText(a.weights));
+  };
+  const salt = "Na 39.34 Cl 60.66";
+  for (const [text, plain] of [
+    ["Na 39.34\nCl 60.66\nTotal 100.00", salt], ["Na 39.34 Cl 60.66 Sum: 100 %", salt], ["Element Wt%\nNa 39.34\nCl 60.66", salt], ["Element (wt.%) Na 39.34 Cl 60.66", salt],
+    ["Na 39.34 wt%, Cl 60.66 wt%", salt], ["Na 39.34(5) Cl 60.66(3)", salt], ["Na 39.34±0.05 Cl 60.66 ± 0.1", salt],
+    ["Na 39.34 Cl 60.66 K <0.01", `${salt} K 0`], ["Na 39.34 K bdl Cl 60.66", `${salt} K 0`], ["Na 39.34 K b.d.l. Cl 60.66", `${salt} K 0`],
+    ["Na 39.34 K n.d. Cl 60.66", salt], ["Na 39.34 K - Cl 60.66", salt], ["Na 39.34 Cl 60.66 K –", salt], ["Nd 50 Sm 50", "Nd 50, Sm 50"],
+  ]) same(parseWeightPercents, text, plain);
+  const di = "SiO2 55.49 MgO 18.61 CaO 25.90";
+  for (const [text, plain] of [
+    ["Oxide wt%\nSiO2 55.49\nMgO 18.61\nCaO 25.90\nTotal 100.00", di], ["SiO2: 55.49, MgO: 18.61, CaO: 25.90, Sum: 100", di], ["SiO2 55.49(3) MgO 18.61(2) CaO 25.90(1)", di],
+    ["SiO2 55.49 K2O <0.01 MgO 18.61 CaO 25.90", `${di} K2O 0`], ["SiO2 55.49 K2O - MgO 18.61 CaO 25.90 Na2O n.d.", di],
+    ["Al2O3 60, H2O(+) 30, H2O(-) 10", "Al2O3 60, H2O+ 30, H2O- 10"], ["RE2O3 60 P2O5 40", "REE2O3 60 P2O5 40"], ["(NH4)2O 10, SO3 90", "SO3 90, (NH4)2O 10"],
+    ["CaO 55.6 P2O5 42.2 F 3.77 Cl -\n- O=F2 -1.59\nTotal 99.98", "CaO 55.6 P2O5 42.2 F 3.77"], ["FeO(total) 50 SiO2 50", "FeO 50 SiO2 50"],
+  ]) same(parseOxidePercents, text, plain);
+  for (const bad of ["Na 39,34 Cl 60,66", "Na -5 Cl 60", "Na 39.34 Cl", "Total 100"]) check(`still an error: ${bad}`, Boolean(parseWeightPercents(bad).error));
+  for (const bad of ["SiO2 55,49 MgO 18,61", "SiO2 -1 MgO 5", "LOI 2 SiO2 50", "Total 100"]) check(`still an error: ${bad}`, Boolean(parseOxidePercents(bad).error));
+
+  // Cyrillic look-alikes, in the calculator and all three searches.
+  // Every convertible letter written as an escape, so the test can't be
+  // fooled by its own source having the wrong alphabet.
+  for (const [cyrillic, latin] of [
+    ["\u0410\u0412\u0415\u041a\u041c\u041d\u041e\u0420\u0421\u0422\u0423\u0425\u0406\u0405\u0408", "ABEKMHOPCTYXISJ"],
+    ["\u0430\u0432\u0435\u043a\u043c\u043e\u0440\u0442\u0441\u0443\u0445\u0456\u0455\u0458", "abekmoptcyxisj"],
+  ]) check(`Cyrillic as ${latin}`, toLatinLetters(cyrillic) === latin, toLatinLetters(cyrillic));
+  const amounts = (f) => JSON.stringify(analyze(`x\t${toFormattedFormula(f)}`).atoms.map((a) => [a.symbol, a.count, a.percent]));
+  for (const [cyrillic, latin] of [["N\u0430Cl", "NaCl"], ["\u0421\u0430\u0421\u041e3", "CaCO3"], ["N\u0430_2_\u0421O_3_", "Na_2_CO_3_"]]) {
+    check(`calculator: ${latin} with Cyrillic letters`, amounts(cyrillic) === amounts(latin) && toFormattedFormula(cyrillic) === toFormattedFormula(latin), amounts(cyrillic));
+    check(`search: ${latin} with Cyrillic letters`, sameVector(read(cyrillic), read(latin)));
+  }
+  same(parseWeightPercents, "N\u0430 39.34 \u0421l 60.66", salt);
+  same(parseOxidePercents, "SiO2 55.49 \u041cgO 18.61 \u0421\u0430\u041e 25.90", di);
+  let refused = "";
+  try {
+    analyze("x\tF\u0433O");
+  } catch (e) {
+    refused = e.message;
+  }
+  check("a Cyrillic letter with no Latin look-alike is an error", /Cyrillic/.test(refused) && Boolean(searchByFormula(none, "F\u0433O").error), refused);
+  const kasatkinite = index.entries.find((e) => e.mineralName === "Kasatkinite" && /[\u0400-\u04ff]/.test(e.formula));
+  check("Kasatkinite has Na, not N", !kasatkinite || (kasatkinite.vector.has("Na") && !kasatkinite.vector.has("N")), kasatkinite && vecText(kasatkinite.vector));
+
+  // The calculator: a leading number multiplies its own hydrate part only.
+  const atomsOf = (f) => {
+    const out = {};
+    for (const a of analyze(`x\t${f}`).atoms) out[a.symbol] = Number(((out[a.symbol] || 0) + a.count).toFixed(6));
+    return out;
+  };
+  for (const [f, want, scaled] of [
+    ["3Zn(OH)_2_·ZnSO_4_·5H_2_O", { Zn: 4, O: 15, H: 16, S: 1 }, "6Zn(OH)_2_·2ZnSO_4_·10H_2_O"],
+    ["2Ca_1.00_S_1.00_O_3_·H_2_O", { Ca: 2, S: 2, O: 7, H: 2 }, "4Ca_1.00_S_1.00_O_3_·2H_2_O"],
+    ["6(Fe_0.9_S)·5[Mg(OH)_2_]", { Fe: 5.4, S: 6, Mg: 5, O: 10, H: 10 }, "12(Fe_0.9_S)·10[Mg(OH)_2_]"],
+    ["CaSO_4_·2H_2_O", { Ca: 1, S: 1, O: 6, H: 4 }, "Ca_2_S_2_O_8_·4H_2_O"],
+    ["CaSO_4_·H_2_O", { Ca: 1, S: 1, O: 5, H: 2 }, "Ca_2_S_2_O_8_·2H_2_O"],
+    ["CaSO_4_·0.5H_2_O", { Ca: 1, S: 1, O: 4.5, H: 1 }, "Ca_2_S_2_O_8_·1H_2_O"],
+    ["Mg_3_(SO_4_·2H_2_O)_2_·3NaCl·KCl", { Mg: 3, S: 2, O: 12, H: 8, Na: 3, Cl: 4, K: 1 }, null],
+  ]) {
+    const got = atomsOf(f);
+    check(`calculator reads ${f}`, Object.keys({ ...got, ...want }).every((s) => got[s] === want[s]), JSON.stringify(got));
+    const twice = scaleFormulaStr(f, 2);
+    if (scaled) check(`scaled ×2: ${f}`, twice === scaled, twice);
+    const doubled = atomsOf(twice);
+    check(`×2 doubles every atom: ${f}`, Object.keys(want).every((s) => near(doubled[s], 2 * want[s], 1e-6)), `${twice} ${JSON.stringify(doubled)}`);
+  }
+
+  // The same through the calculator box, which converts what's typed first.
+  for (const typed of ["3Zn(OH)2·ZnSO4·5H2O", "3Zn(OH)_2_·ZnSO_4_·5H_2_O", "_3_Zn(OH)_2_·ZnSO_4_·_5_H_2_O"]) {
+    const box = toFormattedFormula(typed);
+    const twice = scaleFormulaStr(box, 2);
+    check(`calculator box: ${typed}`, JSON.stringify(atomsOf(box)) === JSON.stringify({ Zn: 4, O: 15, H: 16, S: 1 }), `${box} ${JSON.stringify(atomsOf(box))}`);
+    check(`calculator box ×2: ${typed}`, twice === "6Zn(OH)_2_·2ZnSO_4_·10H_2_O", twice);
+  }
+  check("a leading number stays bare", toFormattedFormula("3Zn(OH)2·ZnSO4·5H2O") === "3Zn(OH)_2_·ZnSO_4_·5H_2_O", toFormattedFormula("3Zn(OH)2·ZnSO4·5H2O"));
+
+  // Leave out H takes deuterium with it.
+  const brucite = await buildSearchIndex([{ recordType: "A", recordUuid: "d", mineralId: "d", mineralName: "Brucite", empiricalFormula: "Mg O2 D2", reference: "", downloadUrl: "", id: "" }]);
+  const deuterated = searchByFormula(brucite, "Mg(OH)2", { ignore: new Set(HYDROGEN) }).matches[0];
+  check("Mg(OH)2 finds deuterated brucite", deuterated.misfit < 1e-6 && deuterated.notEntered.length === 0, String(deuterated.misfit));
 }
 
 // --- report -----------------------------------------------------------------

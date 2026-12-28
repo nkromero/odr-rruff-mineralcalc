@@ -1,6 +1,6 @@
 import { analyze, valenceBoundsOf, scaleFormulaStr } from "./MineralFormulaParser.jsx";
 import { ELEMENTS, REE_ELEMENTS } from "./elements.js";
-import { parseChemicalFormula, isFormulaFormatted } from "./odrChemistryFormat.js";
+import { toFormattedFormula } from "./odrChemistryFormat.js";
 
 // A citation is either a free-text reference ending in "(YYYY) pages" (the
 // common journal-citation shape) or a bare RRUFF sample ID. An RRUFF ID is
@@ -291,7 +291,7 @@ export function buildEmpiricalRows(name, citations, idealRows = [], idealFormula
   const errors = [];
   for (const { formula, cell, citation, amcValences, amcsdId, cellParamId, keepScale, amcScale, readAsIs } of citations) {
     const fail = (error) => errors.push({ citation, formula, error, bracketProblem: bracketProblem(formula || "") });
-    const converted = isFormulaFormatted(formula) ? formula : parseChemicalFormula(formula);
+    const converted = toFormattedFormula(formula);
     // An AMC file's chemistry, and a RRUFF sample's or microprobe record's
     // measured chemistry (readAsIs), is read as is: it can be scaled and its
     // unassigned valences filled, but no element is added, swapped or
