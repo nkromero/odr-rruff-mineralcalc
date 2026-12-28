@@ -3,11 +3,11 @@ import { COLORS, tdStyle, backButtonStyle, renderFormula, renderMineralName } fr
 import { loadAllCellparamsRecords, loadImaMineralList } from "./cellparamsLoader.js";
 import { rruffSampleSearchUrl, cellParamSearchUrl, amcsdSearchUrl } from "./amcsd/searchLink.js";
 import { loadOdrRecord, getRecordField } from "./mineralDataSources.js";
-import { buildSearchIndex, searchByFormula, searchByWeights, fitToFormula, toAppSyntax, DATASET_TYPES } from "./chemistrySearch.js";
+import { buildSearchIndex, searchByFormula, searchByWeights, searchByOxides, fitToFormula, toAppSyntax, DATASET_TYPES, HYDROGEN } from "./chemistrySearch.js";
 
 // Reverse chemistry search, opened from the calculator's "Search by
 // Chemistry" link as a view of its own (like Custom Formula, no new page or
-// URL): type a formula or element weight percents, get the datasets whose
+// URL): type a formula, element or oxide weight percents, get the datasets whose
 // chemistry is closest by least squares on the atom-fraction or
 // weight-fraction vector (see chemistrySearch.js). The datasets are RRUFF's cellparams
 // records, the same ones the metrics page counts; each result opens in the
@@ -15,7 +15,7 @@ import { buildSearchIndex, searchByFormula, searchByWeights, fitToFormula, toApp
 
 const RESULT_LIMIT = 50;
 
-// The two kinds of search, with what the page says for each.
+// The three kinds of search, with what the page says for each.
 const MODES = {
   formula: {
     label: "Formula",
@@ -24,8 +24,7 @@ const MODES = {
     placeholder: "Chemical formula, e.g. NaPb2(CO3)2(OH)",
     intro: (
       <>
-        Enter a formula, e.g. <code>NaPb2(CO3)2(OH)</code> or <code>Na.96Ca.04Pb1.98(CO3)2(OH)</code>, to find the datasets with the
-        closest chemistry. Lower misfit means a closer match.
+        Enter a formula, e.g. <code>NaPb2(CO3)2(OH)</code>, to find the datasets with the closest chemistry. Lower misfit is a closer match.
       </>
     ),
   },
@@ -36,9 +35,20 @@ const MODES = {
     placeholder: "Element weight %, e.g. Na 4.00, Pb 72.14, C 4.18, O 19.50, H 0.18",
     intro: (
       <>
-        Enter each element's weight %, e.g. <code>Na 4.00, Pb 72.14, C 4.18, O 19.50, H 0.18</code>, to find the datasets with the
-        closest chemistry. If they add up to less than 100%, the rest is taken as elements you didn't enter, in any mix; enter 0 for an
-        element that isn't there. To scale them up to 100% instead, check Rescale to 100%. Lower misfit means a closer match.
+        Enter element weight %, e.g. <code>Na 4.00, Pb 72.14, C 4.18, O 19.50, H 0.18</code>, to find the datasets with the closest
+        chemistry. Lower misfit is a closer match.
+      </>
+    ),
+  },
+  oxides: {
+    label: "Oxide weight %",
+    unit: "element weight %",
+    search: searchByOxides,
+    placeholder: "Oxide weight %, e.g. SiO2 55.49, MgO 18.61, CaO 25.90",
+    intro: (
+      <>
+        Enter oxide weight %, e.g. <code>SiO2 55.49, MgO 18.61, CaO 25.90</code>, to find the datasets with the closest chemistry. Enter F,
+        Cl and S as elements. Lower misfit is a closer match.
       </>
     ),
   },
@@ -112,7 +122,7 @@ export default function ChemistrySearchPage({ onBack }) {
 
   const [mode, setMode] = useState("formula");
   // What's typed in each mode's box, and the search last run: { mode, text }.
-  const [typed, setTyped] = useState({ formula: "", weights: "" });
+  const [typed, setTyped] = useState({ formula: "", weights: "", oxides: "" });
   const [submitted, setSubmitted] = useState(null);
   const [ignoreH, setIgnoreH] = useState(true);
   const [types, setTypes] = useState(() => new Set(Object.keys(DATASET_TYPES)));
@@ -135,7 +145,7 @@ export default function ChemistrySearchPage({ onBack }) {
   const result = useMemo(() => {
     if (!index || !submitted?.text.trim()) return null;
     return MODES[submitted.mode].search(index, submitted.text, {
-      ignore: new Set(ignoreH ? ["H"] : []),
+      ignore: new Set(ignoreH ? HYDROGEN : []),
       types,
       onePerMineral,
       rescale,
@@ -248,7 +258,7 @@ export default function ChemistrySearchPage({ onBack }) {
         </form>
 
         <div style={{ display: "flex", flexWrap: "wrap", gap: 18, margin: "12px 0 0" }}>
-          <label style={checkboxLabel} title="Microprobe analyses don't measure H, and many formulas leave it out">
+          <label style={checkboxLabel} title="Microprobe analyses don't measure H (or deuterium), and many formulas leave it out">
             <input type="checkbox" checked={ignoreH} onChange={(e) => setIgnoreH(e.target.checked)} />
             Leave out H
           </label>
@@ -258,7 +268,7 @@ export default function ChemistrySearchPage({ onBack }) {
               {label}
             </label>
           ))}
-          {mode === "weights" && (
+          {mode !== "formula" && (
             <label style={checkboxLabel} title="Scale your weight percents to add up to 100%, for an analysis where every element was measured">
               <input type="checkbox" checked={rescale} onChange={(e) => setRescale(e.target.checked)} />
               Rescale to 100%
@@ -293,10 +303,10 @@ export default function ChemistrySearchPage({ onBack }) {
               result={result}
               mode={submitted.mode}
               rescaled={rescale}
-              ignore={new Set(ignoreH ? ["H"] : [])}
+              ignore={new Set(ignoreH ? HYDROGEN : [])}
               calculatorHref={calculatorHref}
               idealById={index.idealById}
-              typedFormula={submitted.mode === "formula" ? submitted.text.trim() : result.query.formula}
+              typedFormula={result.query.formula}
             />
           )}
         </div>
@@ -308,14 +318,16 @@ export default function ChemistrySearchPage({ onBack }) {
 // The calculator in a new tab, with the mineral's ideal formula and the typed
 // one side by side (LandingPage's &compare=).
 // `formula` is the search's chemistry as this mineral's formula (see
-// fitToFormula); `total`, for weight percents, what they added up to.
-function compareHref(ideal, formula, total) {
+// fitToFormula); `total`, for weight percents, what they added up to, and
+// `addedOxygen`, for oxides, the weight % of O added for this match.
+function compareHref(ideal, formula, total, addedOxygen = 0) {
   const url = new URL(window.location.href);
   url.search =
     `?mineral=${encodeURIComponent(ideal.mineralName)}` +
     `&formula=${encodeURIComponent(ideal.valenceFormula)}` +
     `&compare=${encodeURIComponent(formula)}` +
-    (total != null && Math.abs(total - 100) >= 0.005 ? `&total=${Number(total.toFixed(2))}` : "");
+    (total != null && Math.abs(total - 100) >= 0.005 ? `&total=${Number(total.toFixed(2))}` : "") +
+    (addedOxygen >= 0.005 ? `&addedO=${Number(addedOxygen.toFixed(2))}` : "");
   return url.toString();
 }
 
@@ -385,7 +397,7 @@ function Results({ result, mode, rescaled, ignore, calculatorHref, idealById, ty
   const { query, matches } = result;
   // The search's chemistry as each match's formula: the IMA ideal formula,
   // or the dataset's own when it isn't an IMA mineral.
-  const fitted = (m) => fitToFormula(query.atoms, idealById.get(m.mineralId)?.valenceFormula || m.formula, ignore);
+  const fitted = (m) => fitToFormula(m.atoms || query.atoms, idealById.get(m.mineralId)?.valenceFormula || m.formula, ignore);
   const unit = MODES[mode].unit;
   return (
     <>
@@ -394,13 +406,18 @@ function Results({ result, mode, rescaled, ignore, calculatorHref, idealById, ty
         <span style={{ fontFamily: COLORS.mono }}>
           <VectorText vector={query.vector} />
         </span>
-        {mode === "weights" && (query.total > 100.005 || (rescaled && Math.abs(query.total - 100) >= 0.005)) && (
+        {mode !== "formula" && (query.total > 100.005 || (rescaled && Math.abs(query.total - 100) >= 0.005)) && (
           <span style={{ color: COLORS.textMid }}> (entered total {query.total.toFixed(2)}%, rescaled to 100%)</span>
         )}
         {mode === "weights" && query.other >= 0.00005 && (
           <div style={{ color: COLORS.textMid, fontSize: 12.5 }}>
-            Other is the {pct(query.other)}% your numbers don't add up to: elements you didn't enter, compared with each dataset's
-            elements you didn't enter, added together.
+            Other is the {pct(query.other)}% missing from your total, taken as elements you didn't enter. Enter 0 for an element that isn't
+            there.
+          </div>
+        )}
+        {mode === "oxides" && query.other >= 0.00005 && (
+          <div style={{ color: COLORS.textMid, fontSize: 12.5 }}>
+            Other is the {pct(query.other)}% missing from your total, taken as extra O (e.g. unmeasured H2O) or elements you didn't enter.
           </div>
         )}
         {query.approximate && (
@@ -440,7 +457,7 @@ function Results({ result, mode, rescaled, ignore, calculatorHref, idealById, ty
                   <td style={{ ...td, textAlign: "right", color: COLORS.textDim }}>{i + 1}</td>
                   <td
                     style={{ ...td, textAlign: "right", fontWeight: 600 }}
-                    title={`Largest differences, dataset minus yours, in ${unit}: ${largestDifferences(query.vector, m.vector)}`}
+                    title={`Largest differences, dataset minus yours, in ${unit}: ${largestDifferences(m.queryVector || query.vector, m.vector)}`}
                   >
                     {m.misfit.toFixed(2)}
                   </td>
@@ -469,7 +486,8 @@ function Results({ result, mode, rescaled, ignore, calculatorHref, idealById, ty
                             href={compareHref(
                               idealById.get(m.mineralId),
                               fit?.formula || typedFormula,
-                              mode === "weights" && !rescaled ? query.total : null
+                              mode !== "formula" && !rescaled ? query.total : null,
+                                100 * (m.addedOxygen || 0)
                             )}
                             target="_blank"
                             rel="noopener noreferrer"
@@ -500,6 +518,14 @@ function Results({ result, mode, rescaled, ignore, calculatorHref, idealById, ty
                       </>
                     ) : (
                       <span style={{ color: COLORS.textDim, fontFamily: "inherit", fontSize: 12.5 }}>no elements in common</span>
+                    )}
+                    {m.addedOxygen >= 0.00005 && (
+                      <div
+                        style={{ fontSize: 11.5, color: COLORS.textMid, fontFamily: "inherit" }}
+                        title="Part of what your oxides don't add up to, taken as O because it fits this dataset best"
+                      >
+                        with {pct(m.addedOxygen)}% O added
+                      </div>
                     )}
                     {m.notEntered.length > 0 && (
                       <div style={{ fontSize: 11.5, color: COLORS.warn, fontFamily: "inherit" }} title="This dataset has elements you didn't enter">

@@ -7,6 +7,23 @@
 // doesn't exist here — only the pure string-transform functions are needed,
 // so those two are left out.
 
+// Cyrillic letters that look like Latin ones, as the Latin letter. Formulas
+// copied from some papers have them (RRUFF's Kasatkinite has "Nа" with a
+// Cyrillic "а", which would read as nitrogen).
+const CYRILLIC = "АВЕКМНОРСТУХІЅЈҮԚԜавекмортсухіѕјһӏԁԛԝ";
+const AS_LATIN = "ABEKMHOPCTYXISJYQWabekmoptcyxisjhldqw";
+
+/**
+ * The formula with Cyrillic look-alike letters turned into Latin ones. A
+ * Cyrillic letter without one (e.g. "г") is left as is; analyze() refuses it.
+ *
+ * @param {string} formula
+ * @returns {string}
+ */
+export function toLatinLetters(formula) {
+  return formula.replace(/[\u0400-\u052f]/g, (c) => AS_LATIN[CYRILLIC.indexOf(c)] || c);
+}
+
 /**
  * Takes a "plain" chemical formula...i.e. "Ni2+C31H32N4"...and attempts to convert it into a
  * formatted state...i.e. "Ni^2+^C_31_H_32_N_4_".  If the formula is already formatted, then this
@@ -20,6 +37,8 @@
 export function parseChemicalFormula(input, subscript_delimiter = "_", superscript_delimiter = "^") {
   let output = "";
   let chars = [];
+
+  input = toLatinLetters(input);
 
   // If the input has '<sub>' or '<sup>' HTML tags already, then suggest replacing them with the
   //  provided sub/superscript delimiters
@@ -158,7 +177,11 @@ export function parseChemicalFormula(input, subscript_delimiter = "_", superscri
         } while (i < len);
 
         // Done with this sequence, append to the output
-        if (prev_char === subscript_delimiter && next_char === subscript_delimiter) {
+        if (output.trim() === "" && /^[0-9.]+$/.test(sequence) && /[A-Z([{]/.test(next_char)) {
+          // A number the formula starts with multiplies what follows it, e.g.
+          //  Osakaite: "3Zn(OH)2·ZnSO4·5H2O"...it's not a subscript
+          output += sequence;
+        } else if (prev_char === subscript_delimiter && next_char === subscript_delimiter) {
           // It looks like this sequence is already wrapped with delimiters...don't
           //  dulicate them
           output += sequence + subscript_delimiter;
@@ -266,7 +289,8 @@ export function parseChemicalFormula(input, subscript_delimiter = "_", superscri
  */
 export function toFormattedFormula(formula) {
   if (!formula || !formula.trim()) return formula;
-  return isFormulaFormatted(formula) ? formula : parseChemicalFormula(formula);
+  const latin = toLatinLetters(formula);
+  return isFormulaFormatted(latin) ? latin : parseChemicalFormula(latin);
 }
 
 /**
@@ -281,7 +305,7 @@ export function toFormattedFormula(formula) {
 export function isFormulaFormatted(formula, subscript_delimiter = "_", superscript_delimiter = "^") {
   // A partly formatted formula, e.g. "Ne^3+^.68Ca.17", still has plain
   // counts that need converting. Strip the wrapped segments and any hydrate
-  // coefficient (bare in formatted syntax, e.g. "·3H_2_O") — a digit left
+  // or leading coefficient (bare in formatted syntax, e.g. "·3H_2_O") — a digit left
   // over is an unwrapped count, so the formula isn't fully formatted yet.
   const esc = (d) => d.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const sub = esc(subscript_delimiter);
@@ -289,7 +313,8 @@ export function isFormulaFormatted(formula, subscript_delimiter = "_", superscri
   const leftover = formula
     .replace(new RegExp(`${sub}[^${sub}]*${sub}`, "g"), "")
     .replace(new RegExp(`${sup}[^${sup}]*${sup}`, "g"), "")
-    .replace(/[·⋅•][0-9.x-]*/g, "");
+    .replace(/[·⋅•][0-9.x-]*/g, "")
+    .replace(/^\s*[0-9.]+(?=[A-Z([{])/, "");
   if (/[0-9]/.test(leftover)) return false;
 
   let has_number = false;

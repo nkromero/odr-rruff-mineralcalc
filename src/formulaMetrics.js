@@ -1,6 +1,6 @@
 import { analyze } from "./MineralFormulaParser.jsx";
 import { UNKNOWN_MULTIPLIER_RE } from "./empiricalFormulaRows.js";
-import { parseChemicalFormula, isFormulaFormatted } from "./odrChemistryFormat.js";
+import { toFormattedFormula } from "./odrChemistryFormat.js";
 import { computeOxides, oxideTotalMass, OXIDE_CHARGE_TOLERANCE } from "./oxideWeights.js";
 
 // The metrics page's numbers: for every mineral on the IMA list, its ideal
@@ -109,7 +109,7 @@ function empiricalFacts(name, rawFormula) {
   // RRUFF writes the hydrate dot as "*"; the parser only knows "·" (same
   // swap as loadCitationsForMineral in cellparamsLoader.js).
   const dotted = rawFormula.replace(/\*/g, "·");
-  const formulaStr = isFormulaFormatted(dotted) ? dotted : parseChemicalFormula(dotted);
+  const formulaStr = toFormattedFormula(dotted);
   const { columns, isModifiedIdeal, error } = analyzeAsWritten(name, formulaStr);
   return { ...formulaFacts(formulaStr, columns, isModifiedIdeal, error), rawFormula };
 }

@@ -3,7 +3,7 @@ import { loadMineralsFromFile, loadMineralsFromApi } from "./mineralDataSources.
 import { COLORS, tdStyle, renderFormula, renderMineralName, backButtonStyle, displayFormulaStr } from "./shared.jsx";
 import { SummaryView, SummaryDetail, FormulaHeader } from "./SummaryView.jsx";
 import { formatDetailText, downloadTxt } from "./reportText.js";
-import { toFormattedFormula } from "./odrChemistryFormat.js";
+import { toFormattedFormula, toLatinLetters } from "./odrChemistryFormat.js";
 import { ELEMENTS, REE_ELEMENTS } from "./elements.js";
 import { solveSiteFill } from "./siteFill.js";
 import { readScale, atomCounts } from "./scaleInput.js";
@@ -338,7 +338,9 @@ function parseFormula(str) {
   const BRACKET_PAIRS = { "(": ")", "[": "]", "{": "}" };
   const CLOSERS = new Set(Object.values(BRACKET_PAIRS));
 
-  function parseTerms() {
+  // stopAtDot: reading what a leading number multiplies, which ends at the
+  // next hydrate dot ('3Zn(OH)_2_·ZnSO_4_·5H_2_O': the 3 is only Zn(OH)2's).
+  function parseTerms(stopAtDot = false) {
     const atoms = [];
     while (i < n) {
       const c = str[i];
@@ -379,6 +381,7 @@ function parseFormula(str) {
       }
 
       if (c === "\u00b7" || c === "." ) {
+        if (stopAtDot) break;
         // hydrate dot separator, e.g. ·3H2O — just move on
         i++;
         continue;
@@ -460,8 +463,8 @@ function parseFormula(str) {
           mult = parseFloat(m[1]);
         }
         i += m[0].length;
-        // peek the next element/group and multiply its resulting count
-        const sub = parseTerms();
+        // multiply everything up to the next hydrate dot
+        const sub = parseTerms(true);
         for (const a of sub) atoms.push({ ...a, count: mulCount(a.count, mult) });
         continue;
       }
@@ -1597,13 +1600,15 @@ function analyzeOne(formulaStr, valenceBounds) {
 // 'Ca_9.5_(SiO_4_)_5_O' into 'Ca_19_(SiO_4_)_10_O_2_'. Only the top-level
 // counts change (an atom's own, or a bracket group's trailing one), since a
 // group's inside is already multiplied by its trailing count. A bare leading
-// number (the '11' in '·11H_2_O') multiplies everything after it in the
-// parser, so it's scaled instead and the rest is left as is. Weight percents
+// number (the '11' in '·11H_2_O') multiplies everything up to the next '·' in
+// the parser, so it's scaled instead and that part is left as is. Weight percents
 // come out the same; only the formula is written at a different scale.
 // Throws for what can't be scaled by rewriting counts: a variable subscript
 // ('_x_', '_40-2x_') or a comma outside any bracket.
 export function scaleFormulaStr(str, factor) {
   if (!(factor > 0)) throw new Error("The scale has to be a number above 0.");
+  // A leading number typed as a count ('_3_Zn', '·_5_H_2_O') is still one.
+  str = str.replace(/(^|·)_(\d+(?:\.\d+)?)_/g, "$1$2");
   const [variable] = findAlgebraicSubscripts(str);
   if (variable) throw new Error(`Can't scale a formula with the variable subscript '_${variable.raw}_'.`);
   const num = (n) => String(Math.round(n * factor * 1e6) / 1e6);
@@ -1633,6 +1638,22 @@ export function scaleFormulaStr(str, factor) {
     }
     return [valence + scaledCount(raw), j];
   };
+  // Where the hydrate part running from j ends: the next '·' outside
+  // brackets, counts and valences, or the end of the formula.
+  const partEnd = (j) => {
+    let nested = 0;
+    let mark = "";
+    for (; j < str.length; j++) {
+      const c = str[j];
+      if (mark) {
+        if (c === mark) mark = "";
+      } else if (c === "_" || c === "^") mark = c;
+      else if ("([{".includes(c)) nested++;
+      else if (")]}".includes(c)) nested--;
+      else if (nested === 0 && (c === "·" || c === ".")) break;
+    }
+    return j;
+  };
   let out = "";
   let depth = 0;
   let i = 0;
@@ -1641,7 +1662,10 @@ export function scaleFormulaStr(str, factor) {
     if (depth === 0 && /[0-9]/.test(c)) {
       const m = str.slice(i).match(/^(\d+(?:\.\d+)?)(?:-(\d+(?:\.\d+)?))?/);
       out += m[2] ? `${num(parseFloat(m[1]))}-${num(parseFloat(m[2]))}` : num(parseFloat(m[1]));
-      return out + str.slice(i + m[0].length);
+      const end = partEnd(i + m[0].length);
+      out += str.slice(i + m[0].length, end);
+      i = end;
+      continue;
     }
     if ("([{".includes(c)) {
       // A top-level bracket with no count or valence of its own and no
@@ -1697,7 +1721,10 @@ export function scaleFormulaStr(str, factor) {
     if (!symbol) {
       // '·' adds a hydrate with no number: it needs the factor written in.
       if ((c === "·" || c === ".") && factor !== 1 && /[A-Z([{]/.test(str[i + 1] || "")) {
-        return out + c + num(1) + str.slice(i + 1);
+        const end = partEnd(i + 1);
+        out += c + num(1) + str.slice(i + 1, end);
+        i = end;
+        continue;
       }
       out += c;
       i++;
@@ -1716,8 +1743,11 @@ export function analyze(rawInput, { valenceBounds: idealBounds, siteAverage } = 
   // Allow "Name<TAB>Formula" pasted straight from the source list.
   const parts = rawInput.split("\t");
   const name = parts.length > 1 ? parts[0].trim() : "";
-  let formulaStr = (parts.length > 1 ? parts[1] : parts[0]).trim();
+  let formulaStr = toLatinLetters((parts.length > 1 ? parts[1] : parts[0]).trim());
   if (!formulaStr) return null;
+  // The parser skips characters it doesn't know, which would drop the letter.
+  const cyrillic = /[\u0400-\u052f]/.exec(formulaStr);
+  if (cyrillic) throw new Error(`"${cyrillic[0]}" is a Cyrillic letter: type the element symbol in Latin letters.`);
   const valenceBounds = withOxyanionCenters(formulaStr, idealBounds);
   // Kept alongside the (possibly collapsed) formulaStr below so a modified
   // ideal formula's UI can still show the actual formula the user typed

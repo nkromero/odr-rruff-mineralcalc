@@ -1,5 +1,5 @@
 import { analyze } from "./MineralFormulaParser.jsx";
-import { parseChemicalFormula, isFormulaFormatted } from "./odrChemistryFormat.js";
+import { parseChemicalFormula, isFormulaFormatted, toLatinLetters } from "./odrChemistryFormat.js";
 import { ELEMENTS } from "./elements.js";
 
 // Reverse chemistry search: which datasets have a chemistry closest to a
@@ -9,6 +9,26 @@ import { ELEMENTS } from "./elements.js";
 // Ca0.5Mg0.5SiO3 are the same vector. Datasets are ranked by the sum of
 // squared differences between the two vectors, over every element either
 // one has (least squares on the chemistry vector).
+
+// Subscript and superscript characters as this app writes them, for formulas
+// copied from a page or paper: SiO₂ -> SiO2, Fe³⁺ -> Fe^3+^. Cyrillic letters
+// that look like Latin ones become those.
+function plainDigits(text) {
+  return toLatinLetters(text)
+    .replace(/[₀-₉]/g, (d) => d.charCodeAt(0) - 0x2080)
+    .replace(/[⁰¹²³⁴-⁹]*[⁺⁻]/g, (v) => {
+      const digits = [...v.slice(0, -1)].map((d) => "⁰¹²³⁴⁵⁶⁷⁸⁹".indexOf(d)).join("");
+      return `^${digits || 1}${v.endsWith("⁺") ? "+" : "-"}^`;
+    });
+}
+
+// A period as the hydrate dot right after a count, CaSO4.2H2O, which would
+// read as O4.2. Only when the formula has no other decimals, as
+// Mg.457O4.5H2O means O4.5.
+function hydrateDot(formula) {
+  const hydrate = /([A-Za-z)\]](?:[2-9]|[1-9]\d+))\.(\d*(?:\.\d+)?\(?H2O\)?)$/;
+  return /\.\d/.test(formula.replace(hydrate, "")) ? formula : formula.replace(hydrate, "$1·$2");
+}
 
 // The formula in this app's _count_/^valence^ syntax. Plain text (CaMgSi2O6,
 // Mg.457Si.974O4.5) goes through ODR's converter. RRUFF writes the hydrate
@@ -23,8 +43,7 @@ import { ELEMENTS } from "./elements.js";
 // Some are only partly in it, "(Mg_0.97_Fe_0.03_)2SiO_4_", so a bare count
 // right after an element or bracket gets its _ _ (see wrapBareCounts).
 export function toAppSyntax(formula) {
-  const dotted = formula
-    .trim()
+  const dotted = hydrateDot(plainDigits(formula).trim())
     .replace(/\*/g, "·")
     .replace(/\^([+-])(\d+)\^/g, "^$2$1^")
     .replace(/([\^)\]}])\s+_/g, "$1_")
@@ -169,6 +188,9 @@ export function squaredMisfit(a, b) {
   return sum;
 }
 
+// What "Leave out H" leaves out: hydrogen, deuterium (neutron studies) included.
+export const HYDROGEN = ["H", "D"];
+
 // cellparams record types (the first field of each record).
 export const DATASET_TYPES = {
   R: "RRUFF",
@@ -224,14 +246,15 @@ export async function buildSearchIndex(records, onProgress, chunkSize = 2000) {
 }
 
 // The index's datasets closest to `formula`, best first:
-// { query: { vector, approximate }, matches: [{ ...entry, misfit }] } or
+// { query: { vector, approximate, formula }, matches: [{ ...entry, misfit }] } or
 // { error }. misfit is the root of the summed squared differences, in atom
 // percent. Options: ignore (symbols left out of both sides), types (record
 // types to include), onePerMineral (only each mineral's best dataset),
 // onlyEntered (leave out datasets with an element the query doesn't have),
 // limit. Each match lists those elements in notEntered.
 export function searchByFormula(index, formula, { ignore = new Set(), types, onePerMineral = false, onlyEntered = false, limit = 50 } = {}) {
-  const query = compositionVector(formula, ignore);
+  if (/\d\s+\.?\d/.test(formula)) return { error: "Two numbers in a row. For weight percents, use Element weight % or Oxide weight %" };
+  const query = { ...compositionVector(formula, ignore), formula: formula.trim() };
   if (query.error) return { error: query.error };
   const scored = [];
   for (const entry of index.entries) {
@@ -280,9 +303,25 @@ function renormalized(vector, ignore) {
 // element's share of the mass instead of its share of the atoms.
 // ---------------------------------------------------------------------------
 
+// A pasted analysis table without the parts that aren't amounts: headings
+// ("Element", "Oxide", "Wt%"), a Total or Sum row, and uncertainties
+// ("39.34(5)", "± 0.05"). An element below detection ("<0.01", "bdl") is 0;
+// one with "n.d.", which can also mean not determined, or a dash is left out.
+function cleanTable(text) {
+  return plainDigits(text)
+    .replace(/(?<![A-Za-z0-9])(?:Total|Sum|Σ)\s*[:=]?\s*(\d+(\.\d*)?|\.\d+)\s*%?/gi, " ")
+    .replace(/(?<![A-Za-z])(?:elements?|oxides?)(?![A-Za-z])/gi, " ")
+    .replace(/\(?(?<![A-Za-z])(?:wt|weight)\.?\s*%\)?/gi, " ")
+    .replace(/(\d)\(\d+\)/g, "$1")
+    .replace(/(?:±|\+\/-)\s*(\d+(\.\d*)?|\.\d+)/g, " ")
+    .replace(/(?:<|≤)\s*(\d+(\.\d*)?|\.\d+)|(?<![A-Za-z])b\.?d\.?l\.?(?![A-Za-z])/g, " 0")
+    .replace(/(?<![A-Za-z0-9])[A-Z][A-Za-z0-9]*\s*[:=]?\s+(?:n\.\s?d\.|nd(?![A-Za-z])|[-–—](?=\s*(?:[,;|\n]|$|[A-Z][A-Za-z0-9]*\s*[:=]?\s+[\d.<])))/g, " ");
+}
+
 // "Na 39.34, Cl 60.66" (also "Na: 39.34; Cl=60.66 %", or a column pasted from
 // a spreadsheet) → { weights: Map(symbol → wt %), total } or { error }.
 export function parseWeightPercents(text) {
+  text = cleanTable(text);
   const weights = new Map();
   const pair = /([A-Za-z]+)\s*[:=]?\s*(\d+(?:\.\d*)?|\.\d+)\s*%?/g;
   let rest = text;
@@ -341,8 +380,20 @@ export const OTHER = "Other";
 // and there is no Other: each element not entered counts as 0 on its own. `ignore`'s elements are left out of both sides
 // and the rest rescaled (an analysis's unknown share stays unknown). misfit
 // is in weight percent.
-export function searchByWeights(index, text, { ignore = new Set(), types, onePerMineral = false, rescale = false, onlyEntered = false, limit = 50 } = {}) {
-  const parsed = parseWeightPercents(text);
+export function searchByWeights(index, text, options) {
+  return rankByWeights(index, parseWeightPercents(text), options);
+}
+
+// The search itself, on { weights: Map(symbol → wt %), total }. With
+// oxygenCanFill (the oxide search), the share the numbers don't add up to can
+// be more O as well as Other: for each dataset it's split between the two
+// whichever way fits best. Each match then has its own queryVector, atoms and
+// addedOxygen (the fraction that went to O).
+function rankByWeights(
+  index,
+  parsed,
+  { ignore = new Set(), types, onePerMineral = false, rescale = false, onlyEntered = false, limit = 50, oxygenCanFill = false } = {}
+) {
   if (parsed.error) return { error: parsed.error };
   const scale = rescale ? parsed.total : Math.max(parsed.total, 100);
   let ignoredShare = 0;
@@ -379,19 +430,34 @@ export function searchByWeights(index, text, { ignore = new Set(), types, onePer
       else rest += w;
     }
     lumped.set(OTHER, rest);
-    scored.push({ entry, vector: lumped, sq: squaredMisfit(vector, lumped) });
+    if (!oxygenCanFill || !(other > 0) || !vector.has("O")) {
+      scored.push({ entry, vector: lumped, sq: squaredMisfit(vector, lumped) });
+      continue;
+    }
+    // Least squares over the split: the O and Other differences made equal,
+    // as far as the missing share goes.
+    const best = ((lumped.get("O") || 0) - vector.get("O") + other - rest) / 2;
+    const addedOxygen = Math.min(other, Math.max(0, best));
+    const filled = new Map(vector).set("O", vector.get("O") + addedOxygen).set(OTHER, other - addedOxygen);
+    scored.push({ entry, vector: lumped, filled, addedOxygen, sq: squaredMisfit(filled, lumped) });
   }
   scored.sort((a, b) => a.sq - b.sq);
   const matches = [];
   const seenMinerals = new Set();
-  for (const { entry, vector: lumped, sq } of scored) {
+  for (const { entry, vector: lumped, filled, addedOxygen, sq } of scored) {
     const missing = notEntered(entry.vector, vector, ignore);
     if (onlyEntered && missing.length) continue;
     if (onePerMineral) {
       if (seenMinerals.has(entry.mineralId)) continue;
       seenMinerals.add(entry.mineralId);
     }
-    matches.push({ ...entry, vector: lumped, misfit: 100 * Math.sqrt(sq), notEntered: missing });
+    const match = { ...entry, vector: lumped, misfit: 100 * Math.sqrt(sq), notEntered: missing };
+    if (filled) {
+      match.queryVector = filled;
+      match.addedOxygen = addedOxygen;
+      match.atoms = atomFractions(new Map([...filled].filter(([symbol, x]) => symbol !== OTHER && x > 0)));
+    }
+    matches.push(match);
     if (matches.length >= limit) break;
   }
   return { query, matches };
@@ -402,6 +468,94 @@ function atomFractions(weightFractions) {
   const atoms = [...weightFractions].map(([symbol, w]) => [symbol, w / ELEMENTS[symbol].weight]);
   const total = atoms.reduce((sum, [, n]) => sum + n, 0);
   return new Map(total > 0 ? atoms.map(([symbol, n]) => [symbol, n / total]) : []);
+}
+
+// ---------------------------------------------------------------------------
+// Search by oxide weight percent: the oxides are turned into their elements,
+// O included, and searched as element weight percents. Which oxide an
+// element was reported as (FeO or Fe2O3) then only matters for how much O it
+// brings.
+// ---------------------------------------------------------------------------
+
+// Elements an oxide analysis lists bare, as anions, with the O that each atom
+// stands in for: an oxide analysis counts O for every cation's whole charge,
+// so 2 F- (or 1 S2-) have one O too many counted ("- O=F2").
+const BARE_ANIONS = { F: 0.5, Cl: 0.5, Br: 0.5, I: 0.5, S: 1, Se: 1, Te: 1, N: 1.5 };
+
+// Valences seen in oxides that the element table doesn't list (MnO2, Pr6O11).
+const HIGHEST_OXIDE_VALENCE = { Mn: 7, Pr: 4 };
+
+// "Fe2O3" → { atoms: { Fe: 2, O: 3 } }, "(NH4)2O" too, or { error }.
+function readOxide(name) {
+  if (/^\(NH4\)2O$/.test(name)) return { atoms: { N: 2, H: 8, O: 1 } };
+  if (BARE_ANIONS[name]) return { atoms: { [name]: 1, O: -BARE_ANIONS[name] } };
+  const m = /^(REE|[A-Z][a-z]?)(\d*)O(\d*)$/.exec(name.replace(/^RE(?=\d*O)/, "REE"));
+  if (!m) {
+    if (name === "O") return { error: "Leave out O: it comes from the oxides" };
+    if (ELEMENTS[name]) return { error: `${name} isn't an oxide: enter it as one (like SiO2 or FeO), or use Element weight %` };
+    return { error: `Not an oxide: ${name}` };
+  }
+  // REE2O3 (or RE2O3) is the rare earths together, as formulas write them.
+  const [, symbol, metal, oxygen] = m;
+  if (!ELEMENTS[symbol] || symbol === "O") return { error: `Not an oxide: ${name}` };
+  const atoms = { [symbol]: Number(metal || 1), O: Number(oxygen || 1) };
+  if (!(atoms[symbol] > 0) || !(atoms.O > 0)) return { error: `Not an oxide: ${name}` };
+  const highest = HIGHEST_OXIDE_VALENCE[symbol] || Math.max(...ELEMENTS[symbol].valences);
+  if (highest > 0 && (2 * atoms.O) / atoms[symbol] > highest) return { error: `${name} has too much O for ${symbol}: check its subscripts` };
+  return { atoms };
+}
+
+// "SiO2 55.49, MgO 18.61, CaO 25.90" (also "SiO2: 55.49 %", or a column
+// pasted from a spreadsheet or the calculator's oxide table) → { weights:
+// Map(symbol → wt %) with O worked out, total } or { error }. Total iron can
+// be written FeOT, FeO* or FeO(tot), and water H2O+ and H2O-. F, Cl, Br, I,
+// S, Se, Te and N are entered as elements, and the O they replace is taken off
+// here, so an "O=F2" line is skipped rather than taken off twice.
+export function parseOxidePercents(text) {
+  const plain = cleanTable(text)
+    .replace(/_(\d+)_/g, "$1")
+    .replace(/[-−–]?\s*O\d*\s*[=≡]\s*\(?[A-Z][A-Za-z0-9,+]*\)?\s*[:=]?\s*[-−–]?\s*(\d+(\.\d*)?|\.\d+)\s*%?/g, " ");
+  const pair = /(\(NH4\)2O|[A-Za-z][A-Za-z0-9]*)(\*|\([Tt](?:ot(?:al)?)?\)|\([+-]\)|[+-](?=[\s:=]))?(?:\s*[:=]\s*|\s+)(\d+(?:\.\d*)?|\.\d+)(?![A-Za-z0-9.])\s*%?/g;
+  const grams = new Map();
+  const seen = new Set();
+  let total = 0;
+  let hasOxide = false;
+  for (const [, written, mark = "", amount] of plain.matchAll(pair)) {
+    const name = written.replace(/^(FeO|Fe2O3)(?:[Tt](?:ot(?:al)?)?)$/, "$1");
+    const { atoms, error } = readOxide(name);
+    if (error) return { error };
+    const key = name === "H2O" ? name + mark.replace(/[()]/g, "") : name;
+    if (seen.has(key)) return { error: `${key} is entered twice` };
+    seen.add(key);
+    hasOxide ||= atoms.O > 0;
+    const parts = Object.entries(atoms).map(([symbol, n]) => [symbol, n * ELEMENTS[symbol].weight]);
+    // An anion's amount is its own weight; the O it replaces comes off extra.
+    const unit = parts.reduce((sum, [, w]) => sum + Math.max(0, w), 0);
+    for (const [symbol, w] of parts) {
+      const x = (Number(amount) * w) / unit;
+      grams.set(symbol, (grams.get(symbol) || 0) + x);
+      total += x;
+    }
+  }
+  const leftover = plain.replace(pair, " ").replace(/[\s,;|]+/g, "");
+  if (leftover) return { error: `Couldn't read "${leftover.slice(0, 20)}": enter an oxide and its weight %, like SiO2 55.49, MgO 18.61` };
+  if (!grams.size) return { error: "No oxide weight percents" };
+  if (!hasOxide) return { error: "Enter at least one oxide, like SiO2 55.49" };
+  // Fluorite as CaO + F leaves no O, give or take rounding.
+  if (grams.get("O") < 0) {
+    total -= grams.get("O");
+    grams.set("O", 0);
+  }
+  if (!(total > 0)) return { error: "The weight percents add up to 0" };
+  return { weights: grams, total };
+}
+
+// searchByWeights for oxide weight percents. O isn't measured in an oxide
+// analysis, only worked out, and a low total is often O the oxides don't show
+// (H2O or CO2 not measured, Fe2O3 reported as FeO), so the missing share can
+// be O as well as elements not entered: FeO 89.98 still finds hematite.
+export function searchByOxides(index, text, options) {
+  return rankByWeights(index, parseOxidePercents(text), { ...options, oxygenCanFill: true });
 }
 
 // ---------------------------------------------------------------------------
