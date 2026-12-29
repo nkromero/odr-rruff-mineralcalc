@@ -13,15 +13,23 @@
 const CYRILLIC = "АВЕКМНОРСТУХІЅЈҮԚԜавекмортсухіѕјһӏԁԛԝ";
 const AS_LATIN = "ABEKMHOPCTYXISJYQWabekmoptcyxisjhldqw";
 
+// Characters that look like the hydrate dot "·" (U+00B7): the Greek ano teleia
+// (U+0387, in some RRUFF beryls' Measured Chemistry), bullet, hyphenation
+// point, bullet operator, dot operator, and the Katakana middle dots.
+const DOT_LOOKALIKES = /[\u0387\u2022\u2027\u2219\u22c5\u30fb\uff65]/g;
+
 /**
- * The formula with Cyrillic look-alike letters turned into Latin ones. A
+ * The formula with look-alike characters turned into the ones the app reads:
+ * Cyrillic letters into Latin ones, and other centered dots into "·". A
  * Cyrillic letter without one (e.g. "г") is left as is; analyze() refuses it.
  *
  * @param {string} formula
  * @returns {string}
  */
 export function toLatinLetters(formula) {
-  return formula.replace(/[\u0400-\u052f]/g, (c) => AS_LATIN[CYRILLIC.indexOf(c)] || c);
+  return formula
+    .replace(DOT_LOOKALIKES, "\u00b7")
+    .replace(/[\u0400-\u052f]/g, (c) => AS_LATIN[CYRILLIC.indexOf(c)] || c);
 }
 
 /**

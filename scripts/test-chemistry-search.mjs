@@ -917,6 +917,14 @@ if (runs(10)) {
     ["\u0410\u0412\u0415\u041a\u041c\u041d\u041e\u0420\u0421\u0422\u0423\u0425\u0406\u0405\u0408", "ABEKMHOPCTYXISJ"],
     ["\u0430\u0432\u0435\u043a\u043c\u043e\u0440\u0442\u0441\u0443\u0445\u0456\u0455\u0458", "abekmoptcyxisj"],
   ]) check(`Cyrillic as ${latin}`, toLatinLetters(cyrillic) === latin, toLatinLetters(cyrillic));
+  // Centered dots that look like "·" (R050347.2 has U+0387), plain or formatted.
+  for (const code of [0x0387, 0x2022, 0x2027, 0x2219, 0x22c5, 0x30fb, 0xff65]) {
+    const dot = String.fromCharCode(code);
+    for (const f of ["Be_3_Al_2_Si_6_O_18_·0.18Na", "Be3Al2Si6O18·0.18Na"]) {
+      const read = toFormattedFormula(f.replace("·", dot));
+      check(`dot U+${code.toString(16)} in ${f}`, read === "Be_3_Al_2_Si_6_O_18_·0.18Na", read);
+    }
+  }
   const amounts = (f) => JSON.stringify(analyze(`x\t${toFormattedFormula(f)}`).atoms.map((a) => [a.symbol, a.count, a.percent]));
   for (const [cyrillic, latin] of [["N\u0430Cl", "NaCl"], ["\u0421\u0430\u0421\u041e3", "CaCO3"], ["N\u0430_2_\u0421O_3_", "Na_2_CO_3_"]]) {
     check(`calculator: ${latin} with Cyrillic letters`, amounts(cyrillic) === amounts(latin) && toFormattedFormula(cyrillic) === toFormattedFormula(latin), amounts(cyrillic));

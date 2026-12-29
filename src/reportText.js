@@ -1,5 +1,5 @@
 import { valenceLabel } from "./DetailedView.jsx";
-import { plainFormulaString, displayFormulaStr } from "./shared.jsx";
+import { plainFormulaString, displayFormulaStr, formatCharge } from "./shared.jsx";
 import { computeOxides, oxideTotalMass } from "./oxideWeights.js";
 
 // Tab characters land at fixed tab-stop widths in a plain text viewer
@@ -49,7 +49,7 @@ export function formatDetailText(result) {
   const lines = [];
   lines.push(result.name ? `${result.name}, ${plainFormula}` : plainFormula);
   lines.push(`Formula mass: ${result.totalMass.toFixed(3)} g/mol`);
-  if (showValence) lines.push(`Net charge: ${result.netCharge.toFixed(3)}`);
+  if (showValence) lines.push(`Net charge: ${formatCharge(result.netCharge)}`);
   lines.push("");
   lines.push(formatRow(headers));
   for (const row of dataRows) lines.push(formatRow(row));

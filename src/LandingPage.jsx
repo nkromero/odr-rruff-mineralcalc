@@ -510,7 +510,7 @@ export default function LandingPage({ onEdit, onSearch }) {
           )
         )}
 
-        {formulaInput !== null && (
+        {(formulaInput !== null || displayedRows.length > 0) && (
         <div style={{ marginTop: 28, display: "flex", justifyContent: "flex-end", alignItems: "center", gap: 12 }}>
           <button
             type="button"
@@ -531,12 +531,13 @@ export default function LandingPage({ onEdit, onSearch }) {
           <button
             // From a detail view, start the custom formula off the formula
             // being viewed (e.g. a citation's empirical one), not the ideal
-            // formula from the URL.
-            onClick={() =>
-              openColumnIndex !== null
-                ? onEdit(name, displayFormulaStr(displayedRows[openColumnIndex].result))
-                : onEdit(name, formulaInput)
-            }
+            // formula from the URL. A record with no ideal formula starts it
+            // off its own.
+            onClick={() => {
+              const row = displayedRows[openColumnIndex ?? (formulaInput === null ? 0 : -1)];
+              if (row) onEdit(name, displayFormulaStr(row.result), row.valenceBounds);
+              else onEdit(name, formulaInput);
+            }}
             style={{
               background: COLORS.accent,
               border: "none",

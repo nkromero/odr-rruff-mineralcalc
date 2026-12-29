@@ -349,7 +349,9 @@ const idealFormulaOf = (record) => {
 };
 
 // A ?UUID= link to any record in RECORD_READERS. Resolves to
-// { name, formulaStr, citations, source, showsMatchingColumns }.
+// { name, formulaStr, citations, source, showsMatchingColumns }. formulaStr is
+// null when there's no linked IMA mineral with a valence formula (a synthetic
+// such as NiP): the page then shows the record's own chemistry by itself.
 export async function loadMineralForRecord(uuid, options) {
   return mineralFromRecord(await loadOdrRecord(uuid, options), options);
 }
@@ -363,10 +365,14 @@ export async function mineralFromRecord(record, options) {
   }
   const { mineralParent, citations } = await reader.read(record, options);
   const mineral = imaMineralOf(mineralParent);
-  const formulaStr = mineral && getRecordField(mineral, "Valence Formula");
-  if (!formulaStr) throw new Error(`The ${reader.label} record has no linked IMA mineral with a valence formula`);
+  const formulaStr = (mineral && getRecordField(mineral, "Valence Formula")) || null;
+  if (!formulaStr && citations.length === 0) {
+    throw new Error(`The ${reader.label} record has no chemistry and no linked IMA mineral with a valence formula`);
+  }
+  // Without a valence formula, a linked IMA mineral still gives the name.
+  const named = mineral || childrenIn(mineralParent, IMA_MINERAL_DB)[0];
   return {
-    name: getRecordField(mineral, "Mineral Name") || reader.fallbackName?.(mineralParent),
+    name: getRecordField(named, "Mineral Name") || reader.fallbackName?.(mineralParent) || "",
     formulaStr,
     citations,
     source: reader.label,

@@ -1,5 +1,5 @@
 import React, { memo, useMemo } from "react";
-import { COLORS, renderFormula, renderMineralName, backButtonStyle } from "./shared.jsx";
+import { COLORS, renderFormula, renderMineralName, backButtonStyle, formatCharge } from "./shared.jsx";
 import DetailedView, { ViewTabs, TABBED_TABLE_RADIUS } from "./DetailedView.jsx";
 import { computeOxides, compareOxideRows, oxideTotalMass } from "./oxideWeights.js";
 import { useWeightView } from "./weightView.js";
@@ -402,7 +402,7 @@ export const SummaryView = memo(function SummaryView({ title, formulaStr, rows, 
                         color: Math.abs(r.result.netCharge) > 0.001 ? COLORS.warn : undefined,
                       }}
                     >
-                      {r.result.netCharge.toFixed(3)}
+                      {formatCharge(r.result.netCharge)}
                     </td>
                   ))}
                 </tr>

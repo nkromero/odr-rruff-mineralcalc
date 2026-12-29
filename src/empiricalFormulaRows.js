@@ -375,6 +375,8 @@ export function buildEmpiricalRows(name, citations, idealRows = [], idealFormula
         cellParamId: cellParamId || null,
         // The column the page's AMC formula scale applies to.
         fromAmcFile,
+        // What the formula was read with, for Custom Formula to do the same.
+        valenceBounds,
       };
       // A range citation (e.g. a comma-shared site like
       // '(Mn,Fe,Sr,Ba,Mg,Zr)') splits into its two end-member columns, the
