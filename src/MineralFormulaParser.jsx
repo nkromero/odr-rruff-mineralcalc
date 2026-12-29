@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useCallback, useEffect, useRef, useLayoutEffect, memo } from "react";
 import { loadMineralsFromFile, loadMineralsFromApi } from "./mineralDataSources.js";
-import { COLORS, tdStyle, renderFormula, renderMineralName, backButtonStyle, displayFormulaStr } from "./shared.jsx";
+import { COLORS, tdStyle, renderFormula, renderMineralName, backButtonStyle, displayFormulaStr, formatCharge } from "./shared.jsx";
 import { SummaryView, SummaryDetail, FormulaHeader } from "./SummaryView.jsx";
 import { formatDetailText, downloadTxt } from "./reportText.js";
 import { toFormattedFormula, toLatinLetters } from "./odrChemistryFormat.js";
@@ -801,12 +801,41 @@ function isMetallicFormula(atoms) {
   });
 }
 
+// A net charge this close to zero counts as balanced here (same as
+// BALANCE_TOLERANCE in formulaMetrics.js).
+const REBALANCE_TOLERANCE = 0.01;
+
+const netChargeOf = (atoms) => atoms.reduce((s, a) => s + (a.valence || 0) * a.count, 0);
+
+// resolveAmbiguousValences for a whole formula. When the ideal formula's
+// valences can't balance it, one element at a time may take its other valences
+// of the same sign: bornite's ideal Cu_5_FeS_4_ has Fe3+, but Cu_4_Fe_2_S_4_
+// balances with Fe2+. Only used if the formula then does balance; otherwise
+// the ideal's valences stay. Never two elements at once, since a formula with
+// many elements could then balance by coincidence.
+function resolveBalancedValences(rawAtoms, valenceBounds) {
+  const byIdeal = resolveAmbiguousValences(rawAtoms, valenceBounds);
+  if (!valenceBounds || Math.abs(netChargeOf(byIdeal)) <= REBALANCE_TOLERANCE) return byIdeal;
+
+  let best = null;
+  for (const { symbol, ambiguousValences } of rawAtoms) {
+    const b = valenceBounds[symbol];
+    if (!b || !ambiguousValences) continue;
+    const sameSign = ambiguousValences.filter((v) => (v > 0 && b.max > 0) || (v < 0 && b.min < 0));
+    const widened = { ...b, min: Math.min(b.min, ...sameSign), max: Math.max(b.max, ...sameSign) };
+    const atoms = resolveAmbiguousValences(rawAtoms, { ...valenceBounds, [symbol]: widened });
+    const diff = Math.abs(netChargeOf(atoms));
+    if (diff <= REBALANCE_TOLERANCE && (!best || diff < best.diff - 1e-9)) best = { diff, atoms };
+  }
+  return best ? best.atoms : byIdeal;
+}
+
 function computeMassAndPct(rawAtoms, valenceBounds) {
   // Merged again once resolved, so a bare atom that took the same valence as
   // an explicit one (e.g. bare Mn next to Mn^2+^) shares its row.
-  const atoms = mergeAtoms(resolveAmbiguousValences(rawAtoms, valenceBounds));
+  const atoms = mergeAtoms(resolveBalancedValences(rawAtoms, valenceBounds));
   const totalMass = atoms.reduce((s, a) => s + (a.weight || 0) * a.count, 0);
-  const netCharge = atoms.reduce((s, a) => s + (a.valence || 0) * a.count, 0);
+  const netCharge = netChargeOf(atoms);
   const withPct = atoms.map((a) => ({
     ...a,
     totalMass: (a.weight || 0) * a.count,
@@ -1738,7 +1767,8 @@ export function scaleFormulaStr(str, factor) {
 }
 
 // valenceBounds (optional, see valenceBoundsOf) limits which valence an
-// element without an explicit '^n+^' can be resolved to.
+// element without an explicit '^n+^' can be resolved to, unless only another
+// one balances the formula (see resolveBalancedValences).
 export function analyze(rawInput, { valenceBounds: idealBounds, siteAverage } = {}) {
   // Allow "Name<TAB>Formula" pasted straight from the source list.
   const parts = rawInput.split("\t");
@@ -1905,7 +1935,11 @@ export const EXAMPLES = [
 // there's no live database to point it at yet — flip this on once there is.
 const SHOW_API_LOADER = false;
 
-export default function MineralFormulaParser({ initialName, initialFormula, onBack } = {}) {
+// The elements in a formula, sorted, to tell whether two formulas have the
+// same ones.
+const elementsKey = (formulaStr) => [...new Set(formulaStr.match(/[A-Z][a-z]?/g) || [])].sort().join(" ");
+
+export default function MineralFormulaParser({ initialName, initialFormula, initialValenceBounds, onBack } = {}) {
   const [nameInput, setNameInput] = useState(() => {
     if (initialName) return initialName;
     const params = new URLSearchParams(window.location.search);
@@ -1952,15 +1986,25 @@ export default function MineralFormulaParser({ initialName, initialFormula, onBa
   // summary table.
   const [topOpenColumnIndex, setTopOpenColumnIndex] = useState(0);
 
+  // The ideal formula's valences the opened citation was read with (see
+  // buildEmpiricalRows), so it reads the same here as on the result page.
+  // They apply while the box holds a formula of the same elements: a
+  // different chemistry isn't that mineral any more.
+  const openedElements = useMemo(
+    () => (initialValenceBounds ? elementsKey(toFormattedFormula(initialFormula || "")) : null),
+    [initialValenceBounds, initialFormula]
+  );
+
   const result = useMemo(() => {
     try {
       setError(null);
-      return analyze(input);
+      const sameElements = openedElements !== null && elementsKey(formattedFormula) === openedElements;
+      return analyze(input, sameElements ? { valenceBounds: initialValenceBounds } : {});
     } catch (e) {
       setError(e.message);
       return null;
     }
-  }, [input]);
+  }, [input, formattedFormula, openedElements, initialValenceBounds]);
 
   // Every unrecognized element symbol the parsed formula contains. Only
   // used to highlight those symbols in the formula textarea once the user
@@ -2877,7 +2921,7 @@ const BatchTable = memo(function BatchTable({ rows, onRowClick, selectedIds, onT
                     <td style={tdStyle}>
                       {r.result.columns[0].isMetallic
                         ? "—"
-                        : `${r.result.columns[0].netCharge.toFixed(3)}–${r.result.columns[1].netCharge.toFixed(3)}`}
+                        : `${formatCharge(r.result.columns[0].netCharge)}–${formatCharge(r.result.columns[1].netCharge)}`}
                     </td>
                   </>
                 ) : (
@@ -2892,7 +2936,7 @@ const BatchTable = memo(function BatchTable({ rows, onRowClick, selectedIds, onT
                             : COLORS.text,
                       }}
                     >
-                      {r.result.isMetallic ? "—" : r.result.netCharge.toFixed(3)}
+                      {r.result.isMetallic ? "—" : formatCharge(r.result.netCharge)}
                     </td>
                   </>
                 )}

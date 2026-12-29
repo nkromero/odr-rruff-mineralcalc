@@ -5,10 +5,10 @@ import ChemistrySearchPage from "./ChemistrySearchPage.jsx";
 
 export default function App() {
   // null = show the read-only result page (page 1, which now also shows the
-  // empirical/citation comparison table); otherwise the {name, formulaStr}
-  // the editor (page 2) should open pre-filled with (whatever was showing on
-  // the result page when "Custom Formula" was clicked). The editor always
-  // opens on the full detail view.
+  // empirical/citation comparison table); otherwise the
+  // {name, formulaStr, valenceBounds} the editor (page 2) should open
+  // pre-filled with (whatever was showing on the result page when "Custom
+  // Formula" was clicked). The editor always opens on the full detail view.
   const [editing, setEditing] = useState(null);
   // The reverse chemistry search, a view of its own like the editor (no new
   // page or URL). Once opened it stays mounted, hidden while the result page
@@ -22,7 +22,7 @@ export default function App() {
       <>
         <div style={{ display: searching ? "none" : undefined }}>
           <LandingPage
-            onEdit={(name, formulaStr) => setEditing({ name, formulaStr })}
+            onEdit={(name, formulaStr, valenceBounds) => setEditing({ name, formulaStr, valenceBounds })}
             onSearch={() => {
               setSearching(true);
               setSearchOpened(true);
@@ -43,6 +43,7 @@ export default function App() {
     <MineralFormulaParser
       initialName={editing.name}
       initialFormula={editing.formulaStr}
+      initialValenceBounds={editing.valenceBounds}
       onBack={() => setEditing(null)}
     />
   );

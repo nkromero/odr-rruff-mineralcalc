@@ -48,6 +48,12 @@ export function displayFormulaStr(result) {
   return result.isModifiedIdeal && result.originalFormulaStr ? result.originalFormulaStr : result.formulaStr;
 }
 
+// A net charge to 3 decimals, without the minus sign a tiny rounding error
+// would leave on a zero ("-0.000").
+export function formatCharge(charge) {
+  return (Math.abs(charge) < 0.0005 ? 0 : charge).toFixed(3);
+}
+
 // Collapses a formula string's '^2+^' / '_2_' notation down to plain text
 // for non-React output (e.g. the .txt report) — valence superscripts are
 // dropped entirely and subscript digits are kept but unwrapped, e.g.

@@ -1,5 +1,5 @@
 import React, { memo } from "react";
-import { COLORS, renderFormula, renderMineralName, backButtonStyle, displayFormulaStr } from "./shared.jsx";
+import { COLORS, renderFormula, renderMineralName, backButtonStyle, displayFormulaStr, formatCharge } from "./shared.jsx";
 import { computeOxides, oxideTotalMass } from "./oxideWeights.js";
 import { useWeightView } from "./weightView.js";
 
@@ -285,7 +285,7 @@ const DetailedView = memo(function DetailedView({ result, citation, formulaStr, 
         {showValence && (
           <Stat
             label="Net charge"
-            value={result.netCharge.toFixed(3)}
+            value={formatCharge(result.netCharge)}
             warn={Math.abs(result.netCharge) > 0.001}
           />
         )}

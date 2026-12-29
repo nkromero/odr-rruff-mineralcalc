@@ -1,4 +1,3 @@
-import { ELEMENTS } from "./elements.js";
 import UnitCell from "./amcsd/unitCell.js";
 import { unitCellFromAmc } from "./amcsd/amcFile.js";
 
@@ -7,14 +6,11 @@ import { unitCellFromAmc } from "./amcsd/amcFile.js";
 // cell (amcsd/), summed per element and valence, and checked against the
 // Chemistry field; on a mismatch the labels aren't used.
 
-// Label valences elements.js doesn't list (Mn4+, S4+), kept out of it so the
-// parser's guesses don't change.
-const EXTRA_LABEL_VALENCES = { Mn: [4], S: [4] };
-
 // Positive valences only ("-" in a label is a split-site separator). Matches
 // "U4+1", "FeT3+" and "Fe++2"; skips ambiguous ones like "Fe12+".
-// Returns { element, valence }, { element, rejected } when the element can't
-// take that valence, or null.
+// A label's valence is used as given, even one the element table doesn't
+// list (Mn4+, Mn5+): if it's wrong, the charge balance shows it.
+// Returns { element, valence }, or null.
 export function labelValence(label) {
   if (/^Wat/i.test(label) || /^O-?H/.test(label)) return null;
   const element = UnitCell.elementOf(label);
@@ -23,9 +19,7 @@ export function labelValence(label) {
   const digit = rest.match(/^(\d)\+/) || rest.match(/^[A-Z]{1,2}(\d)\+$/);
   const plusRun = rest.match(/^(\++)\d*$/);
   const valence = digit ? Number(digit[1]) : plusRun ? plusRun[1].length : null;
-  if (!valence) return null;
-  const allowed = [...(ELEMENTS[element]?.valences || []), ...(EXTRA_LABEL_VALENCES[element] || [])];
-  return allowed.includes(valence) ? { element, valence } : { element, rejected: valence };
+  return valence ? { element, valence } : null;
 }
 
 function gcd(a, b) {
@@ -103,7 +97,7 @@ const formulaTerm = (element, valence, amount) =>
 // used to pick the formula-unit scale (see amcFormulaScale). divisor
 // (optional) skips that and divides the unit cell by exactly this much — the
 // page's manual scale picker.
-// Returns { formulaStr, labelled, rejected, partial (elements only partly
+// Returns { formulaStr, labelled, partial (elements only partly
 // labelled), mismatches, scale, usable, datasetCount, Z, symmetryCount,
 // divisors (every divisor of symmetryCount, for the picker), scaledToIdeal }.
 // Throws when the AMC text can't be expanded.
@@ -113,7 +107,6 @@ export function amcValenceChemistry(amcText, chemistryStr, { idealAtomCount, div
   const amounts = new Map(); // "Fe" / "Fe3+" -> { element, valence, count }
   const orders = new Map();
   const labelled = new Map();
-  const rejected = new Map();
   const labelledElements = new Set();
   const unlabelledElements = new Set();
   for (const atom of atoms) {
@@ -124,8 +117,6 @@ export function amcValenceChemistry(amcText, chemistryStr, { idealAtomCount, div
     if (read?.valence) {
       labelled.set(atom.label, { label: atom.label, element: read.element, valence: read.valence });
       labelledElements.add(read.element);
-    } else if (read?.rejected) {
-      rejected.set(atom.label, { label: atom.label, element: read.element, valence: read.rejected });
     }
     const occ = Number.isFinite(atom.occ) ? atom.occ : 1;
     for (const [element, n] of parts) {
@@ -181,7 +172,6 @@ export function amcValenceChemistry(amcText, chemistryStr, { idealAtomCount, div
   return {
     formulaStr,
     labelled: [...labelled.values()],
-    rejected: [...rejected.values()],
     partial: [...labelledElements].filter((el) => unlabelledElements.has(el)),
     mismatches,
     scale: round3(scale),

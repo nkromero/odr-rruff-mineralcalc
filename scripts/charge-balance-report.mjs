@@ -135,6 +135,10 @@ async function main() {
       noMineral.push(`${sample.record_name}: ${e.message}`);
       continue;
     }
+    if (!mineral.formulaStr) {
+      noMineral.push(`${sample.record_name}: no linked IMA mineral with a valence formula`);
+      continue;
+    }
     const idealRows = buildIdealRows(mineral.name, mineral.formulaStr);
     const { rows, errors } = buildEmpiricalRows(mineral.name, mineral.citations, idealRows, mineral.formulaStr);
     const measured = Object.fromEntries(mineral.citations.map((c) => [c.citation, c.formula]));
